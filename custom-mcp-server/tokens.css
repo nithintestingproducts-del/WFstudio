@@ -1,0 +1,73 @@
+/* MCP Self-serve Studio – tokens read from Figma file PCVHKtjMmCmUmjF47wMhfi (page "Virtual MCP - V3")
+   Library: "Dew Design System 1.2.0" (variable collections: DEW Tokens, DEW Tokens 2.0, Illustration Tokens).
+   Names in comments are the Figma variable names. */
+:root {
+  /* Surfaces */
+  --dew-fill-surface: #ffffff;            /* DEW Tokens/Color/Fill/Surface – cards, content panel, table body */
+  --dew-fill-container: #f6f7f8;          /* Color/Fill/Container – app background, rail nav, top bar, table header, dropzone */
+  --dew-fill-base: #e6e6e6;               /* Color/Fill/Base – grey tag bg */
+  --dew-fill-neutral: #1b3e59;            /* Color/Fill/Neutral – rail close button */
+  --dew-overlay-backdrop: rgba(18,51,76,.5); /* Color/Overlay/Backdrop/Bold (#12334c @50%) */
+
+  /* Text */
+  --dew-text-primary: #12334c;            /* Color/Text/Primary */
+  --dew-text-secondary: #485a68;          /* labels, subtitles, helper text, inactive tabs */
+  --dew-text-tertiary: #6f8396;
+  --dew-text-placeholder: #8e9dac;        /* placeholders, completed-step label */
+  --dew-text-link: #003fd2;               /* links, active tab, breadcrumb link, selected */
+
+  /* Icons */
+  --dew-icon-primary: #2b3640;            /* Color/Icon/Primary */
+  --dew-icon-secondary: #485a68;          /* Color/Icon/Secondary – top-bar icons */
+  --dew-icon-selected: #003fd2;           /* Color/Icon/Selected – active nav icon */
+  --dew-icon-disabled: #6f8396;
+
+  /* Brand */
+  --dew-brand: #276cf0;                   /* Color/Fill/Brand + Boundary/Brand – primary button, active page, step circle, tab underline */
+
+  /* Borders */
+  --dew-border-mildest: #eaeef2;          /* Boundary/Border/Mildest – cards, tables, tabs underline row, secondary buttons */
+  --dew-border-milder: #dde3e9;           /* Boundary/Border/Milder – inputs, table search */
+  --dew-border-mild: #c9d3db;             /* Boundary/Border/Mild – upcoming step circle, dashed dropzone */
+  --dew-border-boldest: #27313b;
+  --dew-border-panel: #e3e6ea;            /* raw hex (no variable) – master/detail panels on Configure */
+
+  /* Semantic (mildest bg / mild border / icon+text) */
+  --dew-info-bg: #def0ff;   --dew-info-border: #c1e2ff;   --dew-info-fg: #276cf0;  --dew-info-text: #003fd2;
+  --dew-success-bg: #daf3ee;--dew-success-border: #9ddfd0;--dew-success-fg: #00795c; --dew-success-strong: #009272;
+  --dew-warning-bg: #feecd5;--dew-warning-border: #fbc88c;--dew-warning-fg: #ac5000;
+  --dew-error-bg: #ffe9ee;  --dew-error-border: #ffc2cb;  --dew-error-fg: #cd2629;  --dew-error-strong: #f33735;
+  --dew-toggle-on: #276cf0; --dew-toggle-off: #6f8396;
+
+  /* Radii */
+  --r-4: 4px;  /* tags, shortcut chip */
+  --r-6: 6px;  /* mini/link buttons, icon buttons, segmented items */
+  --r-8: 8px;  /* buttons, inputs, tables, tiles, inline messages, pagination items */
+  --r-12: 12px;/* content panel, KPI cards, right rail, nav item */
+  --r-pill: 99px;
+
+  /* Shadows (effect styles) */
+  --shadow-xs: 1px 1px 2px 0 rgba(18,51,76,.05);                                   /* "shadow-xs" – secondary buttons, pager buttons */
+  --shadow-panel: 0 1px 2px 0 rgba(18,51,76,.05), 0 1px 3px 0 rgba(18,51,76,.10);   /* main content panel */
+  --shadow-md: 2px 2px 8px -2px rgba(18,51,76,.05), 2px 2px 8px -2px rgba(18,51,76,.10); /* "shadow-md" – right rail */
+  --shadow-2xl: 0 0 22px 4px rgba(18,51,76,.10);                                   /* "shadow-2xl" – toast */
+
+  /* Type (family "Inter Variable"; use Inter with font-feature defaults) */
+  --font: "Inter", "Inter Variable", system-ui, sans-serif;
+  /* Title-24px/Bold      24/32 700 ls 0
+     Headline-18px/Semibold 18/24 600
+     Callout-16px/Semibold 16/24 600 ls .02px
+     Body-14px/Regular    14/20 400 ls .04px
+     Body-14px/Medium     14/20 500 ls .04px
+     Body-14px/Semibold   14/20 600 ls .04px
+     Caption-12px/Regular 12/20 400 ls .06px
+     Caption-12px/Medium  12/20 500 ls .06px
+     Caption-12px/Semibold 12/20 600 ls .06px
+     KPI value            24/auto(≈29) 600
+     KPI label/sub        12/auto(≈15) 400 */
+
+  /* Layout */
+  --rail-w: 64px;          /* collapsed rail; expanded = 256px */
+  --topbar-h: 64px;
+  --content-pad-y: 24px;   --content-pad-x: 40px;  --content-gap: 20px;
+}
