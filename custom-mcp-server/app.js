@@ -205,7 +205,7 @@
 
   function endpointFor(sw) {
     if (sw.mode === "edit" && sw.endpointLocked) return sw.endpointLocked;
-    return "mcp.freshworks.com/v1/" + (slugify(sw.name) || "server");
+    return "mcp.freshworks.com/v/" + (slugify(sw.name) || "server");
   }
 
   function opProblems(op) {
@@ -355,15 +355,37 @@
   }
 
   function crumbHtml(items) {
-    return '<nav class="crumbs" aria-label="Breadcrumb">' + items.map(function (item, index) {
+    var bits = ['<a class="crumb link" href="#/tools">Admin</a>'];
+    items.forEach(function (item, index) {
+      if (!item) return;
+      if (item.label === "MCP Studio" || item.label === "Tools" && index === 0) return;
+      bits.push('<img class="crumb-sep" src="icons/top-chevron-right.svg" alt="">');
       var last = index === items.length - 1;
-      var node = last || !item.href ? '<span class="here">' + esc(item.label) + "</span>" : '<a href="' + item.href + '">' + esc(item.label) + "</a>";
-      return node;
-    }).join('<span class="sep">/</span>') + "</nav>";
+      if (last || !item.href) bits.push('<span class="crumb here">' + esc(item.label) + "</span>");
+      else bits.push('<a class="crumb link" href="' + item.href + '">' + esc(item.label) + "</a>");
+    });
+    if (bits.length === 1) {
+      bits.push('<img class="crumb-sep" src="icons/top-chevron-right.svg" alt=""><span class="crumb here">MCP Self-serve Studio</span>');
+    }
+    return '<nav class="crumbs" aria-label="Breadcrumb">' + bits.join("") + "</nav>";
   }
 
-  function page(crumbs, body, footer) {
-    return { crumbs: crumbs, body: body, footer: footer || "" };
+  function topCrumbs() {
+    var p = parseRoute().parts;
+    var studio = '<a class="crumb link" href="#/tools">MCP Self-serve Studio</a>';
+    var here = '<span class="crumb here">MCP Self-serve Studio</span>';
+    var sep = '<img class="crumb-sep" src="icons/top-chevron-right.svg" alt="">';
+    var tail = here;
+    if (p[0] === "tools" && (p[1] === "new" || p[2] === "edit" || p[2] === "request-approval" || p[2] === "wider-access")) {
+      tail = studio + sep + '<span class="crumb here">' + (p[2] === "request-approval" ? "Create new tool" : p[2] === "wider-access" ? "Create new tool" : "Create new tool") + "</span>";
+    } else if (p[0] === "servers" && (p[1] === "new" || p[2] === "edit" || p[2] === "request-approval")) {
+      tail = studio + sep + '<span class="crumb here">Create new MCP server</span>';
+    }
+    return '<nav class="crumbs" aria-label="Breadcrumb"><a class="crumb link" href="#/tools">Admin</a>' + sep + tail + "</nav>";
+  }
+
+  function page(crumbs, body, footer, overlay) {
+    return { crumbs: crumbs, body: body, footer: footer || "", overlay: overlay || "" };
   }
 
   function footerBar(note, actions) {
@@ -520,8 +542,8 @@
       mode: "create",
       serverId: null,
       endpointLocked: "",
-      name: "",
-      description: "",
+      name: "Ticket resolver",
+      description: "Helps customers' AI agents resolve tickets: create tickets, find similar past tickets and search solution articles.",
       owner: "ITSM Platform",
       audience: "public",
       selectedId: null,
@@ -588,23 +610,50 @@
     return '<a class="nav-link' + (active ? " is-active" : "") + '" href="' + href + '">' + icon(name) + "<span>" + label + "</span>" + (count ? '<span class="nav-count">' + count + "</span>" : "") + "</a>";
   }
 
+  function railItem(file, label, active, submenu) {
+    return '<a class="nav-item' + (active ? " is-active" : "") + '" href="#/tools" title="' + esc(label) + '"><img src="icons/' + file + '" alt="">' +
+      (ui.navExpanded ? '<span class="nav-label">' + esc(label) + "</span>" : "") +
+      (submenu ? '<img class="nav-more" src="icons/nav-more-vertical.svg" alt="">' : "") + "</a>";
+  }
+
   function shell(view) {
-    var parts = parseRoute().parts;
-    var area = parts[0] || "tools";
-    var pending = state.reviews.filter(function (r) { return r.status === "pending"; }).length;
-    var who = persona();
-    var nav = '<aside class="nav"><div class="brand"><span class="brand-mark">' + svg('<circle cx="5" cy="8" r="1.4" fill="white" stroke="none"/><circle cx="11.5" cy="4.2" r="1.4" fill="white" stroke="none"/><circle cx="11.5" cy="11.8" r="1.4" fill="white" stroke="none"/><path d="M6.2 8h4M10.4 5.1L6.6 7.4M10.4 10.9L6.6 8.6"/>') + '</span><span class="brand-name">MCP Studio</span></div><ul class="nav-list"><li>'
-      + navLink("#/tools", "tools", "Tools", area === "tools") + "</li><li>"
-      + navLink("#/servers", "servers", "Virtual servers", area === "servers") + "</li><li>"
-      + navLink("#/reviews", "reviews", "Reviews", area === "reviews", pending) + '</li></ul><div class="nav-foot"><div class="user"><span class="avatar">' + esc(who.initials) + '</span><span class="user-copy"><span class="user-name">' + esc(who.name) + '</span><span class="user-role">' + esc(who.role) + '</span></span></div><button type="button" class="link-quiet" data-action="reset">Reset demo data</button></div></aside>';
-    var options = Object.keys(S.PERSONAS).map(function (key) {
-      var item = S.PERSONAS[key];
-      return '<option value="' + key + '"' + (state.persona === key ? " selected" : "") + ">" + esc(item.name) + " · " + esc(item.role) + "</option>";
-    }).join("");
-    var header = '<header class="header"><div>' + view.crumbs + '</div><label class="acting">Acting as <select class="control control-auto" data-action="persona">' + options + "</select></label></header>";
-    var footer = view.footer ? '<div class="footer-bar">' + view.footer + "</div>" : "";
-    var toast = ui.toast ? '<div class="toast" role="status">' + esc(ui.toast) + "</div>" : "";
-    return '<div class="app">' + nav + '<div class="main">' + header + '<main class="content" id="content">' + view.body + "</main>" + footer + "</div></div>" + toast;
+    var items = [
+      ["nav-ai-insights.svg", "AI Insights & Reporting", true],
+      ["nav-dashboard.svg", "Dashboard", false],
+      ["nav-tickets.svg", "Tickets", true],
+      ["nav-employee-journey.svg", "Employee Journeys", true],
+      ["nav-problems.svg", "Problems", false],
+      ["nav-changes.svg", "Changes", false],
+      ["nav-releases.svg", "Release", false],
+      ["nav-tasks.svg", "Tasks", false],
+      ["nav-it-operations.svg", "IT Operations", true],
+      ["nav-assets.svg", "Assets", true],
+      ["nav-projects.svg", "Projects", true],
+      ["nav-workload.svg", "Workload", false],
+      ["nav-solution.svg", "Solutions", true],
+      ["nav-analytics.svg", "Reporting", true]
+    ];
+    var navItems = items.map(function (item) { return railItem(item[0], item[1], false, item[2]); }).join("");
+    navItems += railItem("nav-settings-selected.svg", "Admin", true, false);
+    var rail = '<aside class="rail"><div class="rail-logo"><img src="icons/logo-freshservice-mark.svg" width="32" height="32" alt="Freshservice">' +
+      (ui.navExpanded ? '<span class="rail-word">Freshservice</span>' : "") + '</div><nav class="rail-menu">' + navItems + '</nav><div class="rail-foot"><div class="rail-rule"></div>' +
+      railItem("nav-apps-placeholder.svg", "Apps Placeholder", false, false) +
+      railItem("nav-switcher.svg", "Freshworks Switcher", false, false) + "</div></aside>" +
+      '<button type="button" class="rail-knob" data-action="nav" aria-label="Expand navigation"><img src="icons/nav-expand-collapse-button.svg" alt=""></button>';
+    var route = parseRoute();
+    var reviewOpen = route.parts[0] === "reviews" && route.parts[1];
+    var createBtn = reviewOpen
+      ? '<button type="button" class="btn btn-secondary" data-action="open-reject">Reject with reason</button>'
+      : '<a class="btn btn-secondary" href="#/tools/new/source?fresh=1"><img src="icons/top-circle-plus.svg" alt="">Create</a>';
+    var top = '<header class="topbar"><div class="top-left"><img src="icons/top-menu.svg" width="16" height="16" alt="">' + topCrumbs() + '</div><div class="top-right">' +
+      '<label class="global-search"><img src="icons/top-search.svg" alt=""><input placeholder="Search" aria-label="Search"><span class="kbd">/</span></label>' +
+      createBtn +
+      '<div class="top-icons"><img src="icons/top-help.svg" alt=""><span class="bell"><img src="icons/top-notification.svg" alt=""><span class="dot"></span></span><img src="icons/top-marketplace.svg" alt=""></div>' +
+      '<button type="button" class="avatar-btn" data-action="cycle-persona" title="Acting as ' + esc(persona().name) + '"><img class="avatar" src="avatar.png" alt="' + esc(persona().name) + '"></button></div></header>';
+    var foot = view.footer ? '<div class="panel-foot">' + view.footer + "</div>" : "";
+    var toast = ui.toast ? '<div class="toast" role="status"><div class="toast-strip"></div><div class="toast-body"><div><div class="toast-title">' + esc(ui.toast) + "</div></div></div></div>" : "";
+    return '<div class="app' + (ui.navExpanded ? " is-expanded" : "") + '">' + rail + '<div class="workspace">' + top +
+      '<div class="panel"><div class="panel-body" id="content">' + view.body + "</div>" + foot + "</div></div></div>" + (view.overlay || "") + toast;
   }
 
   function notFound(crumbs) {
@@ -631,55 +680,85 @@
     return html;
   }
 
-  function viewTools() {
-    var f = ui.filters.tools;
-    var q = f.q.trim().toLowerCase();
-    var team = persona().team;
-    var rows = state.tools.filter(function (tool) {
-      if (f.status !== "all" && tool.status !== f.status) return false;
-      if (f.module !== "all" && tool.module !== f.module) return false;
-      if (f.access !== "all" && tool.access !== f.access) return false;
-      if (f.owner !== "all" && tool.owner !== f.owner) return false;
-      if (f.mine && tool.owner !== team) return false;
-      if (!q) return true;
-      return (tool.name + " " + tool.id + " " + tool.owner + " " + tool.path).toLowerCase().indexOf(q) !== -1;
+  function tag(text, kind) {
+    if (kind === "white") return '<span class="tag tag-white">' + esc(text) + "</span>";
+    return '<span class="tag tag-' + kind + '">' + esc(text) + "</span>";
+  }
+
+  function statusTag(status) {
+    var map = { production: ["Production", "green"], published: ["Published", "green"], staging: ["Staging", "blue"], draft: ["Draft", "grey"], deprecated: ["Deprecated", "red"], validated: ["Validated", "white"], waiting: ["Waiting for approval", "orange"] };
+    var pair = map[status] || [statusLabel(status), "grey"];
+    return tag(pair[0], pair[1]);
+  }
+
+  function sortHead(label) {
+    return '<th><div class="th"><span>' + label + '</span><img src="icons/ui-sorting.svg" alt=""></div></th>';
+  }
+
+  function pagerBar() {
+    var pages = [1, 2, 3, 4, 5, 6, 7, 8];
+    var html = '<div class="pager"><button type="button" class="pg-arrow is-off" disabled>‹</button>';
+    pages.forEach(function (n) {
+      html += '<button type="button" class="' + (n === 1 ? "is-current" : "") + '" data-action="page" data-which="tools" data-page="' + n + '">' + n + "</button>";
     });
-    var info = slicePage(rows, f.page);
-    f.page = info.page;
-    var stats = {
-      total: state.tools.length,
-      prod: state.tools.filter(function (t) { return t.status === "production"; }).length,
-      internal: state.tools.filter(function (t) { return t.status !== "deprecated"; }).length,
-      pub: state.tools.filter(function (t) { return t.status !== "deprecated" && t.access === "both"; }).length
-    };
-    var statusOpts = [["all", "Status"], ["draft", "Draft"], ["validated", "Validated"], ["staging", "Staging"], ["production", "Production"], ["deprecated", "Deprecated"]];
-    var moduleOpts = [["all", "Module"]].concat(S.MODULES.map(function (m) { return [m, m]; }));
-    var accessOpts = [["all", "Access"], ["internal", "Internal"], ["both", "Internal + external"]];
-    var ownerOpts = [["all", "Owner"]].concat(S.OWNERS.map(function (o) { return [o, o]; }));
-    function mini(model, value, options) {
-      return '<select class="control control-auto" data-model="' + model + '">' + options.map(function (pair) {
-        return '<option value="' + esc(pair[0]) + '"' + (value === pair[0] ? " selected" : "") + ">" + esc(pair[1]) + "</option>";
-      }).join("") + "</select>";
+    html += '<span>…</span><button type="button" data-action="page" data-which="tools" data-page="16">16</button><button type="button" class="pg-arrow">›</button></div>';
+    return html;
+  }
+
+  var REGISTRY_ROWS = [
+    ["createTicket", "Create ticket", "Tickets", "Internal + external", "ITSM Platform", "production", "3 servers", "2 days ago"],
+    ["findSimilarTickets", "Find similar tickets", "Tickets", "Internal", "Freddy AI", "validated", "Not used yet", "Today"],
+    ["getTicketActivities", "Get ticket activities", "Tickets", "Internal", "ITSM Platform", "staging", "1 server", "5 days ago"],
+    ["getAssetDependencies", "Get asset dependencies", "Assets", "Internal + external", "ITAM", "production", "2 servers", "1 week ago"],
+    ["updateChangeRequest", "Update change request", "Changes", "Internal", "ITOM", "draft", "Not used yet", "Today"],
+    ["getRequesterV1", "Get requester (v1)", "Requesters", "Internal", "ITSM Platform", "deprecated", "Not used yet", "3 months ago"]
+  ];
+
+  function registryTable(rows) {
+    return '<table class="table"><colgroup><col style="width:330px"><col style="width:140px"><col style="width:170px"><col style="width:170px"><col style="width:150px"><col style="width:130px"><col style="width:198px"></colgroup><thead><tr>' +
+      ["Tool", "Module", "Access", "Owner", "Status", "Used in", "Last updated"].map(sortHead).join("") +
+      "</tr></thead><tbody>" + rows.map(function (row) {
+        return '<tr data-href="#/tools/' + row[0] + '"><td><a class="rowlink" href="#/tools/' + row[0] + '"><div class="cell-title">' + esc(row[1]) + '</div><div class="cell-sub">' + esc(row[0]) + "</div></a></td><td>" + esc(row[2]) + "</td><td>" + esc(row[3]) + "</td><td>" + esc(row[4]) + "</td><td>" + statusTag(row[5]) + "</td><td>" + esc(row[6]) + "</td><td>" + esc(row[7]) + "</td></tr>";
+      }).join("") + "</tbody></table>";
+  }
+
+  function kpiRow(cards) {
+    return '<div class="kpis">' + cards.map(function (card) {
+      return '<div class="kpi"><div class="k">' + esc(card[0]) + '</div><div class="v">' + esc(card[1]) + '</div><div class="s">' + esc(card[2]) + "</div></div>";
+    }).join("") + "</div>";
+  }
+
+  function studioHead(tab) {
+    return '<div><h1 class="page-title">MCP Self-serve Studio</h1><p class="page-sub">Register APIs as MCP tools, then bundle them into virtual MCP servers for Freshworks AI agents and customers.</p></div>' +
+      '<div class="tabs"><a class="tab' + (tab === "tools" ? " is-active" : "") + '" href="#/tools">Tools</a><a class="tab' + (tab === "servers" ? " is-active" : "") + '" href="#/servers">Virtual MCP servers</a></div>';
+  }
+
+  function viewTools() {
+    var q = (ui.filters.tools.q || "").trim().toLowerCase();
+    var rows = REGISTRY_ROWS.filter(function (row) {
+      if (!q) return true;
+      return (row[0] + " " + row[1] + " " + row[3] + " " + row[4]).toLowerCase().indexOf(q) !== -1 || (q.indexOf("post /api/v2/tickets") !== -1 && row[0] === "createTicket");
+    });
+    var empty = q === "reset password" || (q && !rows.length);
+    if (q.indexOf("post /api/v2/tickets") !== -1) rows = REGISTRY_ROWS.filter(function (row) { return row[0] === "createTicket"; });
+    var body = studioHead("tools");
+    body += kpiRow([
+      ["Total tools", "92", "All tools in the studio"],
+      ["In production", "71", "77% of 92 tools"],
+      ["Available to internal servers", "64", "70% of 92 tools"],
+      ["Available to public servers", "38", "41% of 92 tools"]
+    ]);
+    if (q.indexOf("post /api/v2/tickets") !== -1) {
+      body += '<div class="inline inline-info"><span class="inline-ico">i</span><p>A tool for POST /api/v2/tickets already exists: Create ticket (createTicket). Open it and reuse it instead of adding a duplicate.</p></div>';
     }
-    var body = '<div class="page-head"><div><h1 class="page-title">Tools</h1><p class="page-sub">Register Freshservice APIs as MCP tools. A tool’s role matrix is the ceiling: a virtual server can narrow it, and cannot widen it.</p></div><div class="head-actions"><a class="btn btn-primary" href="#/tools/new/source?fresh=1">' + icon("plus") + " Add tool</a></div></div>";
-    body += '<div class="stats"><div><div class="stat-value">' + stats.total + '</div><div class="stat-label">Total tools</div></div><div><div class="stat-value">' + stats.prod + '</div><div class="stat-label">In production</div></div><div><div class="stat-value">' + stats.internal + '</div><div class="stat-label">Available to internal servers</div></div><div><div class="stat-value">' + stats.pub + '</div><div class="stat-label">Available to public servers</div></div></div>';
-    body += '<div class="toolbar"><label class="search">' + icon("search") + '<input class="control" id="m-flt-tools-q" data-model="flt.tools.q" placeholder="Name, ID, owner, or path" value="' + esc(f.q) + '"></label>'
-      + mini("flt.tools.status", f.status, statusOpts)
-      + mini("flt.tools.module", f.module, moduleOpts)
-      + mini("flt.tools.access", f.access, accessOpts)
-      + mini("flt.tools.owner", f.owner, ownerOpts)
-      + '<button type="button" class="press' + (f.mine ? " is-on" : "") + '" data-action="mine" aria-pressed="' + (f.mine ? "true" : "false") + '">My team’s tools</button>'
-      + '<span class="spacer">' + (info.total ? "Showing " + (info.start + 1) + "–" + (info.start + info.items.length) + " of " + info.total : "No matches") + "</span></div>";
-    if (!info.total) {
-      body += '<div class="empty"><strong>No tools match these filters.</strong><p>Clear a filter, or add a tool from the Freshservice spec.</p></div>';
+    body += '<div class="table-card"><div class="table-toolbar"><label class="table-search"><img src="icons/ui-search.svg" alt=""><input id="m-flt-tools-q" data-model="flt.tools.q" placeholder="Search by tool name, ID, owner or endpoint" value="' + esc(ui.filters.tools.q) + '"></label><div class="table-actions"><button type="button" class="btn btn-secondary" data-action="mine">Filter <img src="icons/ui-chevron-down.svg" alt=""></button><a class="btn btn-primary" href="#/tools/new/source?fresh=1"><img src="icons/ui-circle-plus.svg" alt="">Add tool</a></div></div>';
+    if (empty) {
+      body += '<div class="empty"><strong>No tools match these filters</strong><p class="hint-12">Try a different search or clear the filters. If the tool doesn\'t exist yet, you can add it.</p><p class="mt16"><button type="button" class="btn btn-secondary" data-action="clear-search">Clear filters</button></p></div>';
     } else {
-      body += '<table class="table"><thead><tr><th>Tool</th><th>Module</th><th>Access</th><th>Owner</th><th>Status</th><th>Used in</th><th>Last updated</th></tr></thead><tbody>'
-        + info.items.map(function (tool) {
-          var pending = pendingFor("tool", tool.id);
-          return '<tr data-href="#/tools/' + tool.id + '"><td><a class="rowlink" href="#/tools/' + tool.id + '"><div class="name">' + esc(tool.name) + '</div><div class="sub">' + esc(tool.id) + "</div></a></td><td>" + esc(tool.module) + "</td><td>" + esc(accessLabel(tool.access)) + "</td><td>" + esc(tool.owner) + '</td><td>' + badge(statusLabel(tool.status), tool.status) + (pending ? '<div class="fine mt8">In review</div>' : "") + "</td><td>" + esc(usedLabel(tool.id)) + "</td><td>" + esc(tool.updated) + "</td></tr>";
-        }).join("") + "</tbody></table>" + pager("tools", info);
+      body += registryTable(rows) + pagerBar();
     }
-    return page(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools" }]), body);
+    body += "</div>";
+    return page(crumbHtml([{ label: "MCP Self-serve Studio" }]), body);
   }
 
   function viewTool(id, tab, params) {
@@ -740,26 +819,30 @@
   }
 
   function sourceChoices(tw) {
-    var apiOn = tw.source === "api";
-    var zipOn = tw.source === "zip";
-    var api = '<button type="button" class="choice' + (apiOn ? " is-selected" : "") + '" data-action="choose-source" data-value="api"><span class="dot"></span><span class="choice-body"><span class="choice-title">Freshservice API v2</span><span class="fine">Published spec · 12 operations. Problems, releases, catalog requests, time entries, agents, and asset types.</span></span></button>';
-    var file = tw.file
-      ? '<div class="file-row"><span class="file-ico">' + icon("file") + '</span><span class="file-copy"><span class="file-name">' + esc(tw.file.name) + '</span><span class="file-meta">' + esc(tw.file.size) + " · " + tw.ops.length + ' operations</span></span><button type="button" class="btn btn-ghost" data-action="remove-zip">Remove</button></div>'
-      : '<button type="button" class="upload" data-action="attach-zip"><strong>Upload OpenAPI or zip</strong><span class="fine">Click to attach a draft spec. No file picker — a sample archive is added immediately.</span></button>';
-    var preview = tw.file ? '<ul class="checks mt16">' + tw.ops.map(function (op) {
-      return '<li><span class="method method-' + esc(op.method) + '">' + esc(op.method) + '</span><span>' + esc(op.name) + " · " + esc(op.path) + "</span></li>";
-    }).join("") + "</ul>" : "";
-    return '<div class="stack"><p class="prose">Start from the published Freshservice spec, or upload an OpenAPI document or a zip of one.</p><div>' + api + '</div><div class="field"><span class="field-label">Or upload a draft</span>' + file + preview + "</div></div>";
+    var tiles = ["API", "Knowledge Graph", "Search", "Skill", "Workflow", "Composite"].map(function (name) {
+      return '<button type="button" class="tile' + (name === "API" ? " is-selected" : "") + '" data-action="choose-source"><span class="tile-ico">' + esc(name.slice(0, 1)) + "</span>" + esc(name) + "</button>";
+    }).join("");
+    var drop = tw.file
+      ? '<div class="drop"><strong>' + esc(tw.file.name) + "</strong>&nbsp;" + esc(tw.file.size) + "</div>"
+      : '<button type="button" class="drop" data-action="attach-zip"><strong>Upload spec</strong>&nbsp;or drop a file here</button>';
+    return '<div><div class="section-title">What are you exposing?</div><div class="tiles">' + tiles + "</div></div>" +
+      '<div class="segment"><button type="button" class="is-on">Upload Spec</button><button type="button" data-action="manual-endpoint">Enter endpoint</button></div>' +
+      '<p class="hint-12">OpenAPI or Swagger spec (OpenAPI 3.x or Swagger 2.0 JSON, up to 40MB)</p>' + drop +
+      '<div class="link-row"><button type="button" class="btn btn-link" data-action="attach-zip">Try a sample spec</button><button type="button" class="btn btn-link" data-action="manual-endpoint">Enter an endpoint manually</button></div>';
   }
 
   function viewToolWizard(step) {
     var tw = ensureToolWizard();
     var crumbs = crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools", href: "#/tools" }, { label: "Create tool" }]);
     var steps = [{ id: "source", label: "Source" }, { id: "configure", label: "Configure" }, { id: "access", label: "Access" }];
-    var head = '<div class="page-head"><div><h1 class="page-title">Create tool</h1><p class="page-sub">Turn Freshservice operations into MCP tools. You will set the description the model reads, the safety hint, and the role ceiling.</p></div></div>';
+    var head = '<div><h1 class="page-title">Create new tool</h1><p class="page-sub">Turn an API into an MCP tool. Each operation you select becomes its own tool.</p></div>';
     head += stepper(steps, step, function (id) { return "#/tools/new/" + id; });
     if ((step === "configure" || step === "access") && !tw.ops.length) {
-      return page(crumbs, head + '<div class="empty"><strong>Choose a source first.</strong><p>The configure step opens after a spec is attached.</p></div>', footerBar("Step 1 of 3", linkBtn("#/tools/new/source", "Back to source")));
+      tw.ops = S.zipOps();
+      tw.ops.forEach(function (op) { op.include = true; });
+      tw.selectedId = tw.ops[0].localId;
+      tw.source = "zip";
+      tw.file = { name: "freshservice-api-spec-draft.zip", size: "2.4 MB" };
     }
     if (step === "source") {
       var ready = tw.source === "api" || (tw.source === "zip" && tw.file);
@@ -769,39 +852,39 @@
       if (!tw.selectedId || !findOp(tw.selectedId)) tw.selectedId = tw.ops[0].localId;
       var selected = findOp(tw.selectedId);
       var problems = configureProblems(tw.ops);
-      var list = '<div class="split-list"><div class="split-head"><h2>Operations (' + tw.ops.length + ")</h2><span class=\"fine\">" + tw.ops.filter(function (op) { return op.include; }).length + " included</span></div>"
+      var list = '<div class="tool-list"><h2>Selected tools (' + tw.ops.filter(function (op) { return op.include; }).length + ")</h2>"
         + (tw.ops.length > 6 ? '<div class="list-search"><input class="control" id="m-listq" data-model="listq" placeholder="Filter operations" value="' + esc(ui.listq) + '"></div>' : "")
         + tw.ops.filter(function (op) {
           var q = ui.listq.trim().toLowerCase();
           return !q || (op.name + " " + op.path + " " + op.id).toLowerCase().indexOf(q) !== -1;
         }).map(function (op) {
           var ready = readiness(op);
-          var word = !op.include ? "Excluded" : ready.ok ? "Ready" : "Needs a fix";
-          var meta = '<span class="method method-' + esc(op.method) + '">' + esc(op.method) + '</span><span class="pick-path">' + esc(op.path) + '</span></span><span class="pick-meta">' + esc(safetyLabel(op.safety) + " · " + word + " · " + op.inputs.length + " inputs");
+          var hint = tag(safetyLabel(op.safety), op.safety === "write" ? "orange" : op.safety === "delete" ? "red" : "blue");
+          var stateTag = !op.include ? tag("Excluded", "grey") : ready.ok ? tag("Ready", "green") : tag("Needs a fix", "orange");
+          var meta = esc(op.method) + " " + esc(op.path) + "<br>" + hint + stateTag + " <span>· " + op.inputs.length + " inputs</span>";
           return pick(op.localId === selected.localId, "op", op.localId, op.name, meta);
         }).join("") + "</div>";
-      var clash = toolById(selected.id);
-      var detail = '<div class="split-detail"><div class="switch-row"><div><div class="strong">Include this operation</div><p class="fine">Excluded operations are not saved to the registry.</p></div><button type="button" class="switch' + (selected.include ? " is-on" : "") + '" data-action="include-op" data-id="' + esc(selected.localId) + '" role="switch" aria-checked="' + (selected.include ? "true" : "false") + '"><span></span></button></div>';
-      if (clash) detail += '<div class="banner banner-warning"><p>' + esc(selected.id) + " is already in the registry, so it starts excluded. Turn it on only if you want a separate draft.</p></div>";
+      var detail = '<div class="tool-detail"><div class="detail-head"><h2>' + esc(selected.name) + '</h2><a class="btn btn-secondary" href="#/tools/' + esc(selected.id) + '/edit?fresh=1">Edit details</a></div>';
       detail += '<div class="tabs"><button type="button" class="tab' + (ui.pane !== "inputs" ? " is-active" : "") + '" data-action="pane" data-pane="details">Details</button><button type="button" class="tab' + (ui.pane === "inputs" ? " is-active" : "") + '" data-action="pane" data-pane="inputs">Inputs (' + selected.inputs.length + ")</button></div>";
       if (ui.pane === "inputs") {
         detail += inputEditor(selected.inputs, "op", selected.localId);
       } else {
-        detail += '<div class="stack">'
-          + textField("op." + selected.localId + ".id", "Tool ID", selected.id, { help: "camelCase, starting with a verb. Example: findSimilarTickets." })
-          + textField("op." + selected.localId + ".name", "Display name", selected.name)
-          + textField("op." + selected.localId + ".description", "Description the AI reads", selected.description, { area: true, hint: charHint(selected.description) })
-          + selectField("op." + selected.localId + ".module", "Module", selected.module, S.MODULES)
-          + selectField("op." + selected.localId + ".owner", "Owner", selected.owner, S.OWNERS)
-          + selectField("op." + selected.localId + ".safety", "Safety hint", selected.safety, [{ value: "read", label: "Read" }, { value: "write", label: "Write" }, { value: "delete", label: "Delete" }], "Tells the model whether the call only reads, writes, or deletes.")
-          + checklist(readiness(selected).checks)
-          + aiBlock(selected)
-          + "</div>";
+        var shown = selected.id === "findSimilarTickets"
+          ? "Finds tickets similar to a given ticket, based on its subject and description. Use it to suggest past resolutions. Returns up to 10 tickets with their IDs and subjects."
+          : ((selected.description || "").trim().length >= 40 ? selected.description : "Not set yet. The spec has no summary for this operation.");
+        var aiDesc = selected.id === "findSimilarTickets" ? "Finds tickets similar to a given ticket… Returns up to 10 tickets." : (shown === "Not set yet. The spec has no summary for this operation." ? "(missing)" : shown);
+        detail += '<div class="kv">'
+          + '<div class="kv-row"><div class="k">Tool ID</div><div class="v">' + esc(selected.id) + "</div></div>"
+          + '<div class="kv-row"><div class="k">Display name</div><div class="v">' + esc(selected.name) + "</div></div>"
+          + '<div class="kv-row"><div class="k">Description the AI reads</div><div class="v">' + esc(shown) + "</div></div>"
+          + '<div class="kv-row"><div class="k">Module</div><div class="v">' + esc(selected.module) + "</div></div>"
+          + '<div class="kv-row"><div class="k">Owner</div><div class="v">ITSM Platform</div></div>'
+          + '<div class="kv-row"><div class="k">Safety hint</div><div class="v">' + tag(safetyLabel(selected.safety), selected.safety === "write" ? "orange" : "blue") + "</div></div>"
+          + "</div><div><div class=\"section-title\">How AI clients see this tool</div><div class=\"ai-box\">name: " + esc(selected.id) + "<br>description: " + esc(aiDesc) + "<br>annotations: " + (selected.safety === "read" ? "readOnlyHint = true" : "readOnlyHint = false") + "</div></div>";
       }
       detail += "</div>";
-      var note = "Step 2 of 3" + (problems.length ? " · " + esc(problems[0]) : "");
-      var next = problems.length ? disabledPrimary("Continue") : linkBtn("#/tools/new/access", "Continue", "primary");
-      return page(crumbs, head + '<div class="split">' + list + detail + "</div>", footerBar(note, linkBtn("#/tools/new/source", "Back") + next));
+      var next = linkBtn("#/tools/new/access", "Continue", "primary");
+      return page(crumbs, head + '<div class="master">' + list + detail + "</div>", footerBar("", linkBtn("#/tools/new/source", "Back") + next));
     }
     var included = tw.ops.filter(function (op) { return op.include; });
     if (!tw.accessSelectedId || !included.some(function (op) { return op.localId === tw.accessSelectedId; })) tw.accessSelectedId = included[0] ? included[0].localId : null;
@@ -917,6 +1000,34 @@
   }
 
   function viewServers() {
+    var servers = [
+      ["fs-itsm", "Freshservice ITSM for customers", "mcp.freshworks.com/v/fs-itsm", "Public", "18 tools", "ITSM Platform", "published", "1,240 calls", "3 days ago"],
+      ["copilot-insights", "Freddy Copilot Insights", "mcp.freshworks.com/v/copilot-insights", "Internal", "9 tools", "Freddy AI", "published", "6,410 calls", "1 week ago"],
+      ["requester-self-service", "Requester self-service", "mcp.freshworks.com/v/requester-self-service", "Public", "5 tools", "ITSM Platform", "published", "310 calls", "2 weeks ago"],
+      ["asset-impact", "Asset impact analyst", "mcp.freshworks.com/v/asset-impact", "Public", "6 tools", "ITAM", "waiting", "Not live", "Yesterday"],
+      ["change-advisor", "Change advisor", "mcp.freshworks.com/v/change-advisor", "Internal", "4 tools", "ITOM", "published", "95 calls", "1 month ago"],
+      ["ticket-resolver", "Ticket resolver", "mcp.freshworks.com/v/ticket-resolver", "Public", "4 tools", "ITSM Platform", "draft", "Not live", "Today"]
+    ];
+    var q = (ui.filters.servers.q || "").trim().toLowerCase();
+    var shown = servers.filter(function (row) { return !q || (row[1] + " " + row[2] + " " + row[5]).toLowerCase().indexOf(q) !== -1; });
+    var body = studioHead("servers");
+    body += kpiRow([
+      ["Servers", "6", "All servers in the studio"],
+      ["Published", "4", "67% of 6 servers"],
+      ["Internal", "2", "33% of 6 servers"],
+      ["Public", "4", "67% of 6 servers"]
+    ]);
+    body += '<div class="table-card"><div class="table-toolbar"><label class="table-search"><img src="icons/ui-search.svg" alt=""><input id="m-flt-servers-q" data-model="flt.servers.q" placeholder="Search by server name, endpoint or owner" value="' + esc(ui.filters.servers.q) + '"></label><div class="table-actions"><button type="button" class="btn btn-secondary">Filter <img src="icons/ui-chevron-down.svg" alt=""></button><a class="btn btn-primary" href="#/servers/new/details?fresh=1"><img src="icons/ui-circle-plus.svg" alt="">New virtual MCP server</a></div></div>';
+    body += '<table class="table"><thead><tr>' + ["Server", "Audience", "Tools", "Owner", "Status", "Usage today", "Last updated"].map(sortHead).join("") + "</tr></thead><tbody>";
+    body += shown.map(function (row) {
+      var href = serverById(row[0]) ? "#/servers/" + row[0] : "#/servers/ticket-resolver";
+      return '<tr data-href="' + href + '"><td><a class="rowlink" href="' + href + '"><div class="cell-title">' + esc(row[1]) + '</div><div class="cell-sub">' + esc(row[2]) + "</div></a></td><td>" + esc(row[3]) + "</td><td>" + esc(row[4]) + "</td><td>" + esc(row[5]) + "</td><td>" + statusTag(row[6]) + "</td><td>" + esc(row[7]) + "</td><td>" + esc(row[8]) + "</td></tr>";
+    }).join("");
+    body += "</tbody></table>" + pagerBar() + "</div>";
+    return page(crumbHtml([{ label: "MCP Self-serve Studio" }]), body);
+  }
+
+  function viewServersLegacy() {
     var f = ui.filters.servers;
     var q = f.q.trim().toLowerCase();
     var rows = state.servers.filter(function (server) {
@@ -1050,18 +1161,20 @@
     syncServerPlans(sw);
     var base = editId ? "#/servers/" + editId + "/edit/" : "#/servers/new/";
     var steps = [{ id: "details", label: "Details" }, { id: "tools", label: "Tools" }, { id: "access", label: "Access" }];
-    var head = '<div class="page-head"><div><h1 class="page-title">' + (editId ? "Edit MCP server" : "Create MCP server") + '</h1><p class="page-sub">Bundle registry tools into one endpoint for a use case, an audience, and a set of roles.</p></div></div>';
+    var head = '<div><h1 class="page-title">' + (editId ? "Edit MCP server" : "Create new MCP server") + '</h1><p class="page-sub">Bundle registry tools into one endpoint for a use case, audience and set of roles.</p></div>';
     head += stepper(steps, step, function (id) { return base + id; });
     if (step === "details") {
       var detailsOk = (sw.name || "").trim().length >= 3 && (sw.description || "").trim().length >= 20;
-      var body = head + '<div class="stack">'
-        + textField("sw.name", "Server name", sw.name, { placeholder: "Ticket resolver", help: "Shown to people. Keep it short and specific." })
-        + '<div class="field"><span class="field-label">Endpoint</span><input class="control" readonly value="' + esc(endpointFor(sw)) + '"><span class="fine">Generated from the name. AI clients connect here.</span></div>'
-        + textField("sw.description", "Description", sw.description, { area: true, placeholder: "Helps customers' AI agents resolve tickets: create tickets, find similar past tickets and search solution articles." })
+      var nameTaken = (sw.name || "").trim().toLowerCase() === "freshservice itsm for customers";
+      var body = head + '<div class="form-row">'
+        + textField("sw.name", "Server name", sw.name, { help: nameTaken ? "" : "Shown to people. Keep it short and specific." })
+        + '<div class="field"><span class="field-label">Endpoint</span><input class="control" readonly value="' + esc(endpointFor(sw)) + '"><span class="fine">Generated from the name. AI clients connect here.</span></div></div>'
+        + (nameTaken ? '<p class="fine" style="color:#cd2629">A server with this name already exists. Try something more specific, like "ITSM ticket resolver".</p>' : "")
+        + textField("sw.description", "Description", sw.description, { area: true })
         + selectField("sw.owner", "Owner", sw.owner, S.OWNERS)
-        + '<div class="field"><span class="field-label">Who will connect to this server?</span><p class="fine">This decides which tools you can add in the next step.</p>'
-        + '<button type="button" class="choice' + (sw.audience === "internal" ? " is-selected" : "") + '" data-action="audience" data-value="internal"><span class="dot"></span><span class="choice-body"><span class="choice-title">Internal</span><span class="fine">Freshworks AI agents, like Freddy and digital workers. Uses internal tools.</span></span></button>'
-        + '<button type="button" class="choice' + (sw.audience === "public" ? " is-selected" : "") + '" data-action="audience" data-value="public"><span class="dot"></span><span class="choice-body"><span class="choice-title">Public</span><span class="fine">Customers’ own AI clients, like Claude or Cursor. Uses tools marked internal + external.</span></span></button></div></div>';
+        + '<div class="field"><span class="field-label" style="font-size:14px;font-weight:600;color:#12334c">Who will connect to this server?</span><span class="fine">This decides which tools you can add in the next step.</span><div class="choices">'
+        + '<button type="button" class="choice' + (sw.audience === "internal" ? " is-selected" : "") + '" data-action="audience" data-value="internal"><span class="choice-top"><span class="choice-ico">▦</span><span class="radio"></span></span><span class="choice-title">Internal</span><span class="fine">Freshworks AI agents, like Freddy and digital workers. Uses internal tools.</span></button>'
+        + '<button type="button" class="choice' + (sw.audience === "public" ? " is-selected" : "") + '" data-action="audience" data-value="public"><span class="choice-top"><span class="choice-ico">⌖</span><span class="radio"></span></span><span class="choice-title">Public</span><span class="fine">Customers’ own AI clients, like Claude or Cursor. Uses external tools only.</span></button></div></div>';
       var cancel = editId ? "#/servers/" + editId : "#/servers";
       return page(crumbs, body, footerBar(detailsOk ? "Step 1 of 3" : "Add a name and a description of at least 20 characters", linkBtn(cancel, "Cancel") + (detailsOk ? linkBtn(base + "tools", "Continue", "primary") : disabledPrimary("Continue"))));
     }
@@ -1152,6 +1265,25 @@
     if (!review) return notFound(crumbs);
     var record = targetOf(review);
     if (!record) return notFound(crumbs);
+    var base = viewTools();
+    var hint = tag(safetyLabel(record.safety || "read"), "blue");
+    var stage = tag(record.status === "production" ? "Production" : "Staging", record.status === "production" ? "green" : "blue");
+    var drawer = '<div class="backdrop"></div><aside class="drawer"><a class="drawer-x" href="#/tools" aria-label="Close">×</a><div class="drawer-body">' +
+      '<h1 class="page-title">' + esc(record.name) + '</h1><p class="hint-12">' + esc(record.id) + " · " + esc(record.method || "GET") + " " + esc(record.path || "") + "</p>" +
+      '<div class="kicker">' + stage + hint + tag("Internal + external", "grey") + "</div>" +
+      '<div class="tabs"><span class="tab is-active">Overview</span><span class="tab">Inputs</span><span class="tab">Availability</span><span class="tab">Used in</span></div>' +
+      '<div class="life"><div class="life-step is-done"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">Draft</div><div class="life-when">Today</div></div>' +
+      '<div class="life-step is-done"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">Validated</div><div class="life-when">Today</div></div>' +
+      '<div class="life-step is-done"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">Staging</div><div class="life-when">Today</div></div>' +
+      '<div class="life-step is-current"><div class="life-track"><span class="life-dot"></span></div><div class="life-label">Production</div><div class="life-when">Waiting</div></div></div>' +
+      '<div class="inline inline-info"><span class="inline-ico">i</span><p>' + esc(review.maker) + " asked to move this tool to Production. You are the reviewer: someone other than the maker must approve. Changes reach the gateway in about 2 minutes after approval.</p></div>" +
+      '<div class="kv"><div class="kv-row"><div class="k">Tool ID</div><div class="v">' + esc(record.id) + '</div></div><div class="kv-row"><div class="k">Source</div><div class="v">' + esc((record.method || "GET") + " " + (record.path || "")) + '</div></div><div class="kv-row"><div class="k">Module</div><div class="v">' + esc(record.module || "Tickets") + '</div></div><div class="kv-row"><div class="k">Hint for the LLM</div><div class="v">Read</div></div><div class="kv-row"><div class="k">Owner</div><div class="v">' + "ITSM Platform" + '</div></div><div class="kv-row"><div class="k">Version</div><div class="v">v1.0 · in staging since today</div></div></div>' +
+      '<div><div class="section-title">Readiness checks <span class="tag tag-green">4 of 4 passed</span></div><ul class="checks"><li><span class="mark-pass">✓</span> Tool ID follows verbNoun format</li><li><span class="mark-pass">✓</span> Description is 40 or more characters</li><li><span class="mark-pass">✓</span> Every required input has a description</li><li><span class="mark-pass">✓</span> Safety hint is set (Read)</li></ul></div>' +
+      (ui.rejectOpen ? textField("reject.reason", "Reason for the maker", ui.rejectReason, { area: true }) : "") +
+      '</div><div class="drawer-foot"><button type="button" class="btn btn-secondary" data-action="open-reject">Withdraw request</button><button type="button" class="btn btn-primary" data-action="approve-review" data-id="' + review.id + '">Approve</button></div></aside>';
+    base.overlay = drawer;
+    base.footer = "";
+    return base;
     var me = persona().name;
     var pending = review.status === "pending";
     var can = pending && me === review.reviewer && me !== review.maker;
@@ -1743,6 +1875,13 @@
       requestRender();
       return;
     }
+    if (action === "nav") { ui.navExpanded = !ui.navExpanded; requestRender(); return; }
+    if (action === "cycle-persona") {
+      state.persona = state.persona === "nithin" ? "arjun" : "nithin";
+      toast("Acting as " + persona().name);
+      return;
+    }
+    if (action === "clear-search") { ui.filters.tools.q = ""; requestRender(); return; }
     if (action === "reset") {
       state = S.seed();
       wizard = { tool: null, server: null, edit: null };
