@@ -1,73 +1,71 @@
-/* MCP Self-serve Studio – tokens read from Figma file PCVHKtjMmCmUmjF47wMhfi (page "Virtual MCP - V3")
-   Library: "Dew Design System 1.2.0" (variable collections: DEW Tokens, DEW Tokens 2.0, Illustration Tokens).
-   Names in comments are the Figma variable names. */
+/* Dew Design System tokens for MCP Self-serve Studio.
+   Names are the Dew light-theme semantic tokens from @freshworks/dew-styles
+   (src/styles/colors/dew/light/_base.scss). Values are the resolved hex values read
+   from Figma file PCVHKtjMmCmUmjF47wMhfi (library "Dew Design System 1.2.0"). */
 :root {
-  /* Surfaces */
-  --dew-fill-surface: #ffffff;            /* DEW Tokens/Color/Fill/Surface – cards, content panel, table body */
-  --dew-fill-container: #f6f7f8;          /* Color/Fill/Container – app background, rail nav, top bar, table header, dropzone */
-  --dew-fill-base: #e6e6e6;               /* Color/Fill/Base – grey tag bg */
-  --dew-fill-neutral: #1b3e59;            /* Color/Fill/Neutral – rail close button */
-  --dew-overlay-backdrop: rgba(18,51,76,.5); /* Color/Overlay/Backdrop/Bold (#12334c @50%) */
-
   /* Text */
-  --dew-text-primary: #12334c;            /* Color/Text/Primary */
-  --dew-text-secondary: #485a68;          /* labels, subtitles, helper text, inactive tabs */
-  --dew-text-tertiary: #6f8396;
-  --dew-text-placeholder: #8e9dac;        /* placeholders, completed-step label */
-  --dew-text-link: #003fd2;               /* links, active tab, breadcrumb link, selected */
+  --color-text-primary: #12334c;
+  --color-text-secondary: #485a68;
+  --color-text-disabled: #6f8396;
+  --color-text-placeholder: #8e9dac;
+  --color-text-inverse: #ffffff;
+  --color-text-brand: #003fd2;
+  --color-text-semantic-success: #00795c;
+  --color-text-semantic-warning: #ac5000;
+  --color-text-semantic-error: #cd2629;
+  --color-text-semantic-info: #003fd2;
 
   /* Icons */
-  --dew-icon-primary: #2b3640;            /* Color/Icon/Primary */
-  --dew-icon-secondary: #485a68;          /* Color/Icon/Secondary – top-bar icons */
-  --dew-icon-selected: #003fd2;           /* Color/Icon/Selected – active nav icon */
-  --dew-icon-disabled: #6f8396;
+  --color-icon-primary: #2b3640;
+  --color-icon-secondary: #485a68;
+  --color-icon-selected: #003fd2;
+  --color-icon-disabled: #6f8396;
+  --color-icon-semantic-success: #00795c;
+  --color-icon-semantic-warning: #ac5000;
+  --color-icon-semantic-error: #cd2629;
+  --color-icon-semantic-info: #276cf0;
 
-  /* Brand */
-  --dew-brand: #276cf0;                   /* Color/Fill/Brand + Boundary/Brand – primary button, active page, step circle, tab underline */
+  /* Fills */
+  --color-fill-surface: #ffffff;
+  --color-fill-container: #f6f7f8;
+  --color-fill-base: #e6e6e6;
+  --color-fill-neutral: #1b3e59;
+  --color-fill-brand: #276cf0;
+  --color-fill-semantic-success-mildest: #daf3ee;
+  --color-fill-semantic-success-bold: #009272;
+  --color-fill-semantic-warning-mildest: #feecd5;
+  --color-fill-semantic-error-mildest: #ffe9ee;
+  --color-fill-semantic-error-bold: #f33735;
+  --color-fill-semantic-info-mildest: #def0ff;
+  --color-fill-semantic-on: #276cf0;
+  --color-fill-semantic-off: #6f8396;
+  --color-overlay-backdrop-bold: rgba(18, 51, 76, 0.5);
 
-  /* Borders */
-  --dew-border-mildest: #eaeef2;          /* Boundary/Border/Mildest – cards, tables, tabs underline row, secondary buttons */
-  --dew-border-milder: #dde3e9;           /* Boundary/Border/Milder – inputs, table search */
-  --dew-border-mild: #c9d3db;             /* Boundary/Border/Mild – upcoming step circle, dashed dropzone */
-  --dew-border-boldest: #27313b;
-  --dew-border-panel: #e3e6ea;            /* raw hex (no variable) – master/detail panels on Configure */
+  /* Boundaries */
+  --color-boundary-border-mildest: #eaeef2;
+  --color-boundary-border-milder: #dde3e9;
+  --color-boundary-border-mild: #c9d3db;
+  --color-boundary-divider-mildest: #eaeef2;
+  --color-boundary-brand: #276cf0;
+  --color-boundary-semantic-info-mild: #c1e2ff;
+  --color-boundary-semantic-success-mild: #9ddfd0;
+  --color-boundary-semantic-warning-mild: #fbc88c;
+  --color-boundary-semantic-error-mild: #ffc2cb;
+  --color-boundary-semantic-error: #f33735;
 
-  /* Semantic (mildest bg / mild border / icon+text) */
-  --dew-info-bg: #def0ff;   --dew-info-border: #c1e2ff;   --dew-info-fg: #276cf0;  --dew-info-text: #003fd2;
-  --dew-success-bg: #daf3ee;--dew-success-border: #9ddfd0;--dew-success-fg: #00795c; --dew-success-strong: #009272;
-  --dew-warning-bg: #feecd5;--dew-warning-border: #fbc88c;--dew-warning-fg: #ac5000;
-  --dew-error-bg: #ffe9ee;  --dew-error-border: #ffc2cb;  --dew-error-fg: #cd2629;  --dew-error-strong: #f33735;
-  --dew-toggle-on: #276cf0; --dew-toggle-off: #6f8396;
+  /* Radius (Dew: xsmall 4, small 6, medium 8, large 12) */
+  --radius-xsmall: 4px;
+  --radius-small: 6px;
+  --radius-medium: 8px;
+  --radius-large: 12px;
+  --radius-full: 999px;
 
-  /* Radii */
-  --r-4: 4px;  /* tags, shortcut chip */
-  --r-6: 6px;  /* mini/link buttons, icon buttons, segmented items */
-  --r-8: 8px;  /* buttons, inputs, tables, tiles, inline messages, pagination items */
-  --r-12: 12px;/* content panel, KPI cards, right rail, nav item */
-  --r-pill: 99px;
+  /* Effect styles from the Figma library */
+  --shadow-xs: 1px 1px 2px 0 rgba(18, 51, 76, 0.05);
+  --shadow-panel: 0 1px 2px 0 rgba(18, 51, 76, 0.05), 0 1px 3px 0 rgba(18, 51, 76, 0.1);
+  --shadow-md: 2px 2px 8px -2px rgba(18, 51, 76, 0.05), 2px 2px 8px -2px rgba(18, 51, 76, 0.1);
+  --shadow-2xl: 0 0 22px 4px rgba(18, 51, 76, 0.1);
 
-  /* Shadows (effect styles) */
-  --shadow-xs: 1px 1px 2px 0 rgba(18,51,76,.05);                                   /* "shadow-xs" – secondary buttons, pager buttons */
-  --shadow-panel: 0 1px 2px 0 rgba(18,51,76,.05), 0 1px 3px 0 rgba(18,51,76,.10);   /* main content panel */
-  --shadow-md: 2px 2px 8px -2px rgba(18,51,76,.05), 2px 2px 8px -2px rgba(18,51,76,.10); /* "shadow-md" – right rail */
-  --shadow-2xl: 0 0 22px 4px rgba(18,51,76,.10);                                   /* "shadow-2xl" – toast */
-
-  /* Type (family "Inter Variable"; use Inter with font-feature defaults) */
-  --font: "Inter", "Inter Variable", system-ui, sans-serif;
-  /* Title-24px/Bold      24/32 700 ls 0
-     Headline-18px/Semibold 18/24 600
-     Callout-16px/Semibold 16/24 600 ls .02px
-     Body-14px/Regular    14/20 400 ls .04px
-     Body-14px/Medium     14/20 500 ls .04px
-     Body-14px/Semibold   14/20 600 ls .04px
-     Caption-12px/Regular 12/20 400 ls .06px
-     Caption-12px/Medium  12/20 500 ls .06px
-     Caption-12px/Semibold 12/20 600 ls .06px
-     KPI value            24/auto(≈29) 600
-     KPI label/sub        12/auto(≈15) 400 */
-
-  /* Layout */
-  --rail-w: 64px;          /* collapsed rail; expanded = 256px */
-  --topbar-h: 64px;
-  --content-pad-y: 24px;   --content-pad-x: 40px;  --content-gap: 20px;
+  /* Type: Inter ("Inter Variable" in Figma) */
+  --font-family: "Inter", "Inter Variable", system-ui, sans-serif;
 }

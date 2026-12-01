@@ -1,1960 +1,1414 @@
-/* MCP Studio — static prototype. Hash router, no build step. */
+/* MCP Self-serve Studio prototype. Static, hash-routed, no build step.
+   Screens follow Figma PCVHKtjMmCmUmjF47wMhfi, page "Virtual MCP - V3", frames U1.1 to U6.13.
+   Rule from Nithin: create flows open as full pages; viewing or editing details opens the right rail. */
 (function () {
+  "use strict";
   var S = window.STUDIO;
-  var KEY = "mcp-studio-v1";
-  var WKEY = "mcp-studio-wizard-v1";
-  var PAGE = 6;
+  var ICONS = window.ICONS;
+  var KEY = "mcp-studio-v3";
+  var WKEY = "mcp-studio-wizard-v3";
+  var PAGE_SIZE = 6;
+  var SEED = S.seed();
 
-  var state = loadState();
-  var wizard = loadWizard();
-  var ui = {
-    toast: null,
-    lastKey: "",
-    listq: "",
-    rejectOpen: false,
-    rejectReason: "",
-    wider: null,
-    widerReturn: "",
-    review: null,
-    pane: "details",
-    filters: defaultFilters()
-  };
+  var state = load(localStorage, KEY, function (v) { return v && v.tools && v.servers; }) || S.seed();
+  if (state.persona == null) state.persona = 0;
+  var wiz = load(sessionStorage, WKEY, function (v) { return v && "tool" in v; }) || { tool: null, server: null };
+  var ui = { toast: null, menu: false, q: "", status: "all", page: 1, sq: "", sstatus: "all", tq: "", sreject: null, draft: null, inputDraft: null, request: null, reject: null, serverDraft: null, roleDraft: null };
   var toastTimer = null;
-  var scheduled = false;
 
-  function defaultFilters() {
-    return {
-      tools: { q: "", status: "all", module: "all", access: "all", owner: "all", mine: false, page: 1 },
-      servers: { q: "", status: "all", audience: "all", page: 1 }
-    };
+  function load(store, key, ok) {
+    try { var raw = store.getItem(key); if (raw) { var v = JSON.parse(raw); if (ok(v)) return v; } } catch (e) { /* use seed */ }
+    return null;
   }
-
-  function loadState() {
-    try {
-      var raw = localStorage.getItem(KEY);
-      if (raw) {
-        var parsed = JSON.parse(raw);
-        if (parsed && parsed.tools && parsed.servers && parsed.reviews) return parsed;
-      }
-    } catch (e) { /* use seed */ }
-    return S.seed();
-  }
-
-  function loadWizard() {
-    try {
-      var raw = sessionStorage.getItem(WKEY);
-      if (raw) return JSON.parse(raw);
-    } catch (e) { /* ignore */ }
-    return { tool: null, server: null, edit: null };
-  }
-
   function persist() {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(state));
-      sessionStorage.setItem(WKEY, JSON.stringify(wizard));
-    } catch (e) { /* ignore quota */ }
+    try { localStorage.setItem(KEY, JSON.stringify(state)); sessionStorage.setItem(WKEY, JSON.stringify(wiz)); } catch (e) { /* ignore */ }
   }
 
-  function esc(value) {
-    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
-    });
+  /* ---------- small helpers ---------- */
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; });
+  }
+  function ico(name) { return ICONS[name] || ""; }
+  function tag(text, color) { return '<span class="tag tag-' + color + '">' + esc(text) + "</span>"; }
+  function persona() { return S.PERSONAS[state.persona]; }
+  function me() { return persona().name; }
+  function toolById(id) { return state.tools.filter(function (t) { return t.id === id; })[0] || null; }
+  function serverById(id) { return state.servers.filter(function (s) { return s.id === id; })[0] || null; }
+  function serversUsing(id) { return state.servers.filter(function (s) { return s.toolIds.indexOf(id) !== -1; }); }
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+  function clone(v) { return S.clone(v); }
+  function productName(id) { var p = S.PRODUCTS.filter(function (x) { return x.id === id; })[0]; return p ? p.name : id; }
+  function planName(id) { var p = S.PLANS.filter(function (x) { return x.id === id; })[0]; return p ? p.name : id; }
+  function listPhrase(items) {
+    if (items.length <= 1) return items.join("");
+    return items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
   }
 
-  function uid(prefix) {
-    return prefix + "-" + Math.random().toString(36).slice(2, 8);
-  }
+  var HINT = { read: ["Read", "blue"], write: ["Write", "orange"], delete: ["Delete", "red"] };
+  var ACCESS = { internal: "Internal", external: "External", both: "Internal + external" };
+  var STATUS = { production: ["Production", "green"], staging: ["Staging", "blue"], validated: ["Validated", "white"], draft: ["Draft", "grey"], deprecated: ["Deprecated", "red"] };
+  var SERVER_STATUS = { published: ["Published", "green"], waiting: ["Waiting for approval", "orange"], draft: ["Draft", "grey"] };
+  var IN_LABEL = { path: "From path", query: "Query", body: "Body" };
 
-  function persona() {
-    return S.PERSONAS[state.persona] || S.PERSONAS.nithin;
-  }
+  function hintTag(s) { var h = HINT[s] || HINT.read; return tag(h[0], h[1]); }
+  function statusTag(s) { var x = STATUS[s] || [s, "grey"]; return tag(x[0], x[1]); }
+  function serverStatusTag(s) { var x = SERVER_STATUS[s] || [s, "grey"]; return tag(x[0], x[1]); }
+  function methodTag(m) { var c = { GET: "blue", POST: "green", PUT: "orange", PATCH: "orange", DELETE: "red" }[m] || "grey"; return tag(m, c); }
+  function usedLabel(id) { var n = serversUsing(id).length; return n ? plural(n, "server", "servers") : "Not used yet"; }
+  function endpointOf(server) { return "mcp.freshworks.com/v/" + server.id; }
+  function slug(name) { return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48); }
 
-  function toolById(id) {
-    return state.tools.filter(function (t) { return t.id === id; })[0] || null;
-  }
-
-  function serverById(id) {
-    return state.servers.filter(function (s) { return s.id === id; })[0] || null;
-  }
-
-  function reviewById(id) {
-    return state.reviews.filter(function (r) { return r.id === id; })[0] || null;
-  }
-
-  function pendingFor(type, id) {
-    return state.reviews.filter(function (r) {
-      return r.status === "pending" && r.targetType === type && r.targetId === id;
-    })[0] || null;
-  }
-
-  function serversUsing(toolId) {
-    return state.servers.filter(function (s) { return s.toolIds.indexOf(toolId) !== -1; });
-  }
-
-  function targetOf(review) {
-    return review.targetType === "tool" ? toolById(review.targetId) : serverById(review.targetId);
-  }
-
-  function isCamel(id) {
-    return /^[a-z]+(?:[A-Z][A-Za-z0-9]*)+$/.test(id || "");
-  }
-
-  function readiness(op) {
+  function readiness(t) {
+    var desc = (t.description || "").trim();
+    var hintLabel = HINT[t.safety] ? HINT[t.safety][0] : "";
     var checks = [
-      { label: "Tool ID follows verbNoun form", pass: isCamel(op.id) },
-      { label: "Description is 40 or more characters", pass: (op.description || "").trim().length >= 40 },
-      { label: "Every required input has a description", pass: (op.inputs || []).every(function (input) {
-        return !input.required || (input.description || "").trim().length > 0;
-      }) },
-      { label: "Safety hint is set (" + safetyLabel(op.safety) + ")", pass: op.safety === "read" || op.safety === "write" || op.safety === "delete" }
+      { label: "Tool ID follows verbNoun format", pass: /^[a-z]+[A-Z][A-Za-z0-9]*$/.test(t.id || "") },
+      { label: "Description is 40 or more characters", pass: desc.length >= 40 },
+      { label: "Every required input has a description", pass: (t.inputs || []).every(function (i) { return !i.required || (i.description || "").trim().length > 0; }) },
+      { label: "Safety hint is set" + (hintLabel ? " (" + hintLabel + ")" : ""), pass: !!HINT[t.safety] }
     ];
-    return { checks: checks, ok: checks.every(function (c) { return c.pass; }) };
-  }
-
-  function hasRead(matrix) {
-    return S.ROLES.some(function (role) { return matrix && matrix.read && matrix.read[role]; });
-  }
-
-  function withinCeiling(grant, ceiling) {
-    return S.PERMS.every(function (perm) {
-      return S.ROLES.every(function (role) {
-        return !(grant[perm] && grant[perm][role]) || (ceiling[perm] && ceiling[perm][role]);
-      });
-    });
-  }
-
-  function isNarrowed(grant, ceiling) {
-    return S.PERMS.some(function (perm) {
-      return S.ROLES.some(function (role) {
-        return ceiling[perm] && ceiling[perm][role] && !(grant[perm] && grant[perm][role]);
-      });
-    });
-  }
-
-  function lockedCells(matrix) {
-    var out = [];
-    S.PERMS.forEach(function (perm) {
-      S.ROLES.forEach(function (role) {
-        if (!(matrix[perm] && matrix[perm][role])) out.push({ perm: perm, role: role });
-      });
-    });
-    return out;
-  }
-
-  function clampGrant(grant, ceiling) {
-    var next = S.clone(ceiling);
-    S.PERMS.forEach(function (perm) {
-      S.ROLES.forEach(function (role) {
-        next[perm][role] = !!(ceiling[perm][role] && grant && grant[perm] && grant[perm][role]);
-      });
-    });
-    return next;
-  }
-
-  function applyModule(op) {
-    var product = op.module === "Assets" ? "itam" : "itsm";
-    op.products = [product];
-    op.plans = {};
-    op.plans[product] = S.PRODUCTS[product].plans.slice();
-  }
-
-  function derivedAvailability(toolIds) {
-    var sets = {};
-    toolIds.forEach(function (id) {
-      var tool = toolById(id);
-      if (!tool) return;
-      (tool.products || []).forEach(function (product) {
-        if (!sets[product]) sets[product] = [];
-        sets[product].push((tool.plans && tool.plans[product]) || []);
-      });
-    });
-    var result = {};
-    Object.keys(sets).forEach(function (product) {
-      var order = S.PRODUCTS[product] ? S.PRODUCTS[product].plans : [];
-      result[product] = order.filter(function (plan) {
-        return sets[product].every(function (list) { return list.indexOf(plan) !== -1; });
-      });
-    });
-    return result;
-  }
-
-  function syncServerPlans(sw) {
-    var derived = derivedAvailability(sw.toolIds);
-    if (!sw.plansTouched) {
-      sw.plans = S.clone(derived);
-    } else {
-      var next = {};
-      Object.keys(derived).forEach(function (product) {
-        var prev = sw.plans && sw.plans[product];
-        next[product] = prev ? prev.filter(function (plan) { return derived[product].indexOf(plan) !== -1; }) : derived[product].slice();
-      });
-      sw.plans = next;
-    }
-    sw.derived = derived;
-  }
-
-  function toolAllowed(tool, audience) {
-    if (!tool || tool.status === "deprecated") return false;
-    if (audience === "public" && tool.access !== "both") return false;
-    return true;
-  }
-
-  function slugify(name) {
-    return (name || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  }
-
-  function endpointFor(sw) {
-    if (sw.mode === "edit" && sw.endpointLocked) return sw.endpointLocked;
-    return "mcp.freshworks.com/v/" + (slugify(sw.name) || "server");
-  }
-
-  function opProblems(op) {
-    var issues = readiness(op).checks.filter(function (c) { return !c.pass; }).map(function (c) { return c.label; });
-    if (!(op.name || "").trim()) issues.unshift("Display name is required");
-    if (!hasRead(op.matrix)) issues.push("At least one role needs Read");
-    var plansOk = (op.products || []).every(function (product) { return op.plans[product] && op.plans[product].length; });
-    if (!plansOk) issues.push("Choose at least one plan");
-    return issues;
-  }
-
-  function serverProblems(sw) {
-    var issues = [];
-    if ((sw.name || "").trim().length < 3) issues.push("Name needs at least 3 characters");
-    if ((sw.description || "").trim().length < 20) issues.push("Description needs at least 20 characters");
-    if (!sw.toolIds || !sw.toolIds.length) issues.push("Add at least one tool");
-    (sw.toolIds || []).forEach(function (id) {
-      var tool = toolById(id);
-      if (!tool) { issues.push("A selected tool is missing"); return; }
-      if (!toolAllowed(tool, sw.audience)) issues.push(tool.name + " is not available on a " + (sw.audience === "public" ? "public" : "internal") + " server");
-      var grant = (sw.grants && sw.grants[id]) || tool.matrix;
-      if (!hasRead(grant)) issues.push(tool.name + " needs Read for at least one role");
-      if (!withinCeiling(grant, tool.matrix)) issues.push(tool.name + " grants more than the tool allows");
-    });
-    var derived = derivedAvailability(sw.toolIds || []);
-    var selected = 0;
-    Object.keys(derived).forEach(function (product) {
-      if (!derived[product].length) issues.push("Selected tools share no " + S.PRODUCTS[product].name + " plan");
-      selected += ((sw.plans && sw.plans[product]) || []).length;
-    });
-    if ((sw.toolIds || []).length && Object.keys(derived).length && selected === 0) issues.push("Choose at least one plan");
-    return issues;
-  }
-
-  function configureProblems(ops) {
-    var issues = [];
-    var included = ops.filter(function (op) { return op.include; });
-    if (!included.length) issues.push("Include at least one operation");
-    included.forEach(function (op) {
-      readiness(op).checks.forEach(function (check) {
-        if (!check.pass) issues.push(op.name + ": " + check.label);
-      });
-      if (!(op.name || "").trim()) issues.push("Display name is required");
-    });
-    return issues;
-  }
-
-  function statusLabel(status) {
-    return { draft: "Draft", validated: "Validated", staging: "Staging", production: "Production", deprecated: "Deprecated" }[status] || status;
-  }
-
-  function safetyLabel(safety) {
-    return { read: "Read", write: "Write", delete: "Delete" }[safety] || "Read";
-  }
-
-  function accessLabel(access) {
-    return access === "both" ? "Internal + external" : "Internal";
-  }
-
-  function audienceLabel(audience) {
-    return audience === "public" ? "Public" : "Internal";
-  }
-
-  function usedLabel(toolId) {
-    var count = serversUsing(toolId).length;
-    if (!count) return "Not used yet";
-    return count === 1 ? "1 server" : count + " servers";
-  }
-
-  function planPhrase(list) {
-    return (list || []).map(function (plan) { return S.PLAN_LABEL[plan] || plan; }).join(", ");
-  }
-
-  function offeredPhrase(plans) {
-    var parts = [];
-    Object.keys(S.PRODUCTS).forEach(function (product) {
-      var list = plans && plans[product];
-      if (!list || !list.length) return;
-      parts.push(S.PRODUCTS[product].name + " · " + planPhrase(list));
-    });
-    return parts.join(" · ") || "No plans selected";
-  }
-
-  function describeMatrix(matrix) {
-    return S.PERMS.map(function (perm) {
-      var roles = S.ROLES.filter(function (role) { return matrix[perm] && matrix[perm][role]; }).map(function (role) { return S.ROLE_LABEL[role]; });
-      if (!roles.length) return "";
-      return S.PERM_LABEL[perm] + " for " + roles.join(", ");
-    }).filter(Boolean).join(" · ");
-  }
-
-  function svg(inner) {
-    return '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + "</svg>";
-  }
-
-  function icon(name) {
-    var paths = {
-      tools: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>',
-      servers: '<rect x="2" y="2.5" width="12" height="4" rx="1"/><rect x="2" y="9.5" width="12" height="4" rx="1"/><path d="M4.5 4.5h.01M4.5 11.5h.01"/>',
-      reviews: '<circle cx="8" cy="8" r="5.5"/><path d="M5.5 8.2l1.8 1.8 3.4-3.6"/>',
-      search: '<circle cx="7" cy="7" r="4.25"/><path d="M10.5 10.5L14 14"/>',
-      plus: '<path d="M8 3.5v9M3.5 8h9"/>',
-      chevron: '<path d="M6 3.5L10.5 8 6 12.5"/>',
-      copy: '<rect x="6" y="6" width="7.5" height="7.5" rx="1.2"/><path d="M10 6V3.2H2.7V10.5H6"/>',
-      file: '<path d="M4 2h5.2L12.5 5.3V14H4z"/><path d="M9 2.2V5.5h3.2"/>'
-    };
-    return svg(paths[name] || "");
-  }
-
-  function badge(text, kind) {
-    return '<span class="badge badge-' + kind + '">' + esc(text) + "</span>";
-  }
-
-  function fieldId(model) {
-    return "m-" + String(model).replace(/[^a-zA-Z0-9_-]/g, "-");
-  }
-
-  function textField(model, label, value, opts) {
-    opts = opts || {};
-    var id = fieldId(model);
-    var control = opts.area
-      ? '<textarea class="control" id="' + id + '" data-model="' + esc(model) + '">' + esc(value || "") + "</textarea>"
-      : '<input class="control" id="' + id + '" data-model="' + esc(model) + '" value="' + esc(value || "") + '"' + (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : "") + (opts.read ? " readonly" : "") + ">";
-    return '<label class="field"><span class="field-label" id="' + id + '-l">' + esc(label) + "</span>" + control + (opts.hint || "") + (opts.help ? '<span class="fine">' + opts.help + "</span>" : "") + "</label>";
-  }
-
-  function selectField(model, label, value, options, help) {
-    var id = fieldId(model);
-    var html = options.map(function (option) {
-      var val = typeof option === "string" ? option : option.value;
-      var text = typeof option === "string" ? option : option.label;
-      return '<option value="' + esc(val) + '"' + (String(val) === String(value) ? " selected" : "") + ">" + esc(text) + "</option>";
-    }).join("");
-    return '<label class="field"><span class="field-label">' + esc(label) + '</span><select class="control" id="' + id + '" data-model="' + esc(model) + '">' + html + "</select>" + (help ? '<span class="fine">' + help + "</span>" : "") + "</label>";
-  }
-
-  function charHint(value) {
-    var count = (value || "").trim().length;
-    return '<span class="fine ' + (count >= 40 ? "count-ok" : "count-bad") + '">' + count + " / 40 characters minimum</span>";
-  }
-
-  function checklist(checks) {
     var passed = checks.filter(function (c) { return c.pass; }).length;
-    return '<div class="field"><span class="field-label">Readiness checks</span><span class="fine">' + passed + " of " + checks.length + ' passed</span><ul class="checks">' + checks.map(function (check) {
-      return '<li><span class="' + (check.pass ? "mark-pass" : "mark-fail") + '">' + (check.pass ? "✓" : "!") + "</span><span>" + esc(check.label) + "</span></li>";
-    }).join("") + "</ul></div>";
+    return { checks: checks, passed: passed, ok: passed === checks.length };
+  }
+  function annotation(safety) {
+    return safety === "delete" ? "destructiveHint = true" : safety === "read" ? "readOnlyHint = true" : "readOnlyHint = false";
+  }
+  function shortDesc(d) {
+    d = (d || "").trim();
+    if (!d) return "(missing)";
+    var first = d.split(". ")[0];
+    var last = d.split(". ").slice(-1)[0];
+    if (d.length <= 90) return d;
+    return first + "… " + last.replace(/ with their IDs and subjects\.?$/, ".");
   }
 
-  function crumbHtml(items) {
-    var bits = ['<a class="crumb link" href="#/tools">Admin</a>'];
-    items.forEach(function (item, index) {
-      if (!item) return;
-      if (item.label === "MCP Studio" || item.label === "Tools" && index === 0) return;
-      bits.push('<img class="crumb-sep" src="icons/top-chevron-right.svg" alt="">');
-      var last = index === items.length - 1;
-      if (last || !item.href) bits.push('<span class="crumb here">' + esc(item.label) + "</span>");
-      else bits.push('<a class="crumb link" href="' + item.href + '">' + esc(item.label) + "</a>");
-    });
-    if (bits.length === 1) {
-      bits.push('<img class="crumb-sep" src="icons/top-chevron-right.svg" alt=""><span class="crumb here">MCP Self-serve Studio</span>');
-    }
-    return '<nav class="crumbs" aria-label="Breadcrumb">' + bits.join("") + "</nav>";
-  }
-
-  function topCrumbs() {
-    var p = parseRoute().parts;
-    var studio = '<a class="crumb link" href="#/tools">MCP Self-serve Studio</a>';
-    var here = '<span class="crumb here">MCP Self-serve Studio</span>';
-    var sep = '<img class="crumb-sep" src="icons/top-chevron-right.svg" alt="">';
-    var tail = here;
-    if (p[0] === "tools" && (p[1] === "new" || p[2] === "edit" || p[2] === "request-approval" || p[2] === "wider-access")) {
-      tail = studio + sep + '<span class="crumb here">' + (p[2] === "request-approval" ? "Create new tool" : p[2] === "wider-access" ? "Create new tool" : "Create new tool") + "</span>";
-    } else if (p[0] === "servers" && (p[1] === "new" || p[2] === "edit" || p[2] === "request-approval")) {
-      tail = studio + sep + '<span class="crumb here">Create new MCP server</span>';
-    }
-    return '<nav class="crumbs" aria-label="Breadcrumb"><a class="crumb link" href="#/tools">Admin</a>' + sep + tail + "</nav>";
-  }
-
-  function page(crumbs, body, footer, overlay) {
-    return { crumbs: crumbs, body: body, footer: footer || "", overlay: overlay || "" };
-  }
-
-  function footerBar(note, actions) {
-    return '<div class="footer-note">' + note + '</div><div class="footer-actions">' + actions + "</div>";
-  }
-
-  function disabledPrimary(label) {
-    return '<span class="btn btn-primary is-disabled">' + label + "</span>";
-  }
-
-  function linkBtn(href, label, kind) {
-    return '<a class="btn btn-' + (kind || "secondary") + '" href="' + href + '">' + label + "</a>";
-  }
-
-  function matrixTable(matrix, ceiling, scope, id) {
-    var locked = [];
-    var head = "<thead><tr><th>Permission</th>" + S.ROLES.map(function (role) {
-      return "<th>" + S.ROLE_LABEL[role] + "</th>";
-    }).join("") + "</tr></thead>";
-    var body = S.PERMS.map(function (perm) {
-      var cells = S.ROLES.map(function (role) {
-        var allowed = !ceiling || !!(ceiling[perm] && ceiling[perm][role]);
-        var on = allowed && !!(matrix && matrix[perm] && matrix[perm][role]);
-        if (ceiling && !allowed) locked.push(S.PERM_LABEL[perm] + " for " + S.ROLE_LABEL[role]);
-        var editable = scope !== "readonly";
-        var disabled = !editable || (ceiling && !allowed);
-        return '<td><input type="checkbox" aria-label="' + esc(S.PERM_LABEL[perm] + " " + S.ROLE_LABEL[role]) + '"' + (editable ? ' data-action="matrix" data-scope="' + scope + '" data-id="' + esc(id) + '" data-perm="' + perm + '" data-role="' + role + '"' : "") + (on ? " checked" : "") + (disabled ? " disabled" : "") + "></td>";
-      }).join("");
-      return "<tr><td>" + S.PERM_LABEL[perm] + "</td>" + cells + "</tr>";
-    }).join("");
-    return { html: '<table class="matrix">' + head + "<tbody>" + body + "</tbody></table>", locked: locked };
-  }
-
-  function plansEditor(plans, scope, id, derived) {
-    var products = derived ? Object.keys(derived) : Object.keys(plans || {});
-    if (!products.length) return '<p class="fine">Add a tool to derive where this server can run.</p>';
-    return products.map(function (product) {
-      var spec = S.PRODUCTS[product];
-      var allowed = derived ? derived[product] : spec.plans;
-      var selected = (plans && plans[product]) || [];
-      if (!allowed.length) {
-        return '<div class="plan-block"><div class="plan-name">' + esc(spec.name) + '</div><p class="fine count-bad">These tools do not share a plan here. Remove a tool, or widen one tool’s plans.</p></div>';
-      }
-      var boxes = allowed.map(function (plan) {
-        var on = selected.indexOf(plan) !== -1;
-        return '<label class="checkline"><input type="checkbox" data-action="plan" data-scope="' + scope + '" data-id="' + esc(id) + '" data-product="' + product + '" data-plan="' + plan + '"' + (on ? " checked" : "") + "> " + esc(S.PLAN_LABEL[plan]) + "</label>";
-      }).join("");
-      var help = derived ? "" : "Uncheck a plan to narrow where this tool is allowed to run.";
-      return '<div class="plan-block"><div class="plan-name">' + esc(spec.name) + "</div>" + (help ? '<p class="fine">' + help + "</p>" : "") + '<div class="plan-row">' + boxes + "</div></div>";
-    }).join("");
-  }
-
-  function aiBlock(op) {
-    var annotation = op.safety === "delete" ? "destructiveHint = true" : op.safety === "read" ? "readOnlyHint = true" : "readOnlyHint = false";
-    var description = (op.description || "").trim();
-    if (description.length > 140) description = description.slice(0, 137) + "...";
-    return '<div class="field"><span class="field-label">How AI clients see this tool</span><div class="preview"><div>name: ' + esc(op.id || "") + "</div><div>description: " + esc(description || "—") + "</div><div>annotations: " + esc(annotation) + "</div></div></div>";
-  }
-
-  function inputsTable(inputs) {
-    if (!inputs || !inputs.length) return '<p class="fine">This tool takes no inputs.</p>';
-    var rows = inputs.map(function (input) {
-      return "<tr><td class=\"mono\">" + esc(input.name || "—") + "</td><td>" + esc(input.in) + "</td><td>" + esc(input.type) + "</td><td>" + (input.required ? "Required" : "Optional") + "</td><td>" + esc(input.description || "—") + "</td></tr>";
-    }).join("");
-    return '<table class="table table-static"><thead><tr><th>Name</th><th>In</th><th>Type</th><th>Required</th><th>Description</th></tr></thead><tbody>' + rows + "</tbody></table>";
-  }
-
-  function inputEditor(inputs, scope, ownerId) {
-    var cards = (inputs || []).map(function (input, index) {
-      var prefix = scope === "edit" ? "tin." + index : "in." + ownerId + "." + index;
-      return '<div class="input-card"><div class="input-card-head"><span class="strong">Input ' + (index + 1) + '</span><button type="button" class="btn btn-ghost" data-action="remove-input" data-scope="' + scope + '" data-id="' + esc(ownerId) + '" data-index="' + index + '">Remove</button></div><div class="grid-2">'
-        + textField(prefix + ".name", "Name", input.name, { placeholder: "ticket_id" })
-        + selectField(prefix + ".in", "In", input.in, ["path", "query", "body"])
-        + "</div><div class=\"grid-2\">"
-        + selectField(prefix + ".type", "Type", input.type, ["string", "integer", "boolean"])
-        + '<label class="field"><span class="field-label">Required</span><span class="checkline"><input type="checkbox" data-model="' + esc(prefix + ".required") + '"' + (input.required ? " checked" : "") + "> Required to call this tool</span></label>"
-        + "</div>" + textField(prefix + ".description", "Description the model reads", input.description, { area: true }) + "</div>";
-    }).join("");
-    return (cards || '<p class="fine">No inputs yet.</p>') + '<div class="mt16"><button type="button" class="btn btn-secondary" data-action="add-input" data-scope="' + scope + '" data-id="' + esc(ownerId) + '">' + icon("plus") + " Add input</button></div>";
-  }
-
-  function lifecycle(record, pending) {
-    if (!record || record.status === "deprecated") return "";
-    var order = ["draft", "validated", "staging", "production"];
-    var index = order.indexOf(record.status);
-    return '<div class="lifecycle" aria-label="Lifecycle">' + order.map(function (step, stepIndex) {
-      var cls = stepIndex < index ? "is-done" : stepIndex === index ? "is-current" : "";
-      var when = (record.history && record.history[step]) || "";
-      if (step === "production" && pending && record.status === "staging") when = "Waiting";
-      if (step === "production" && record.status === "production") when = "Live";
-      return '<div class="life-step ' + cls + '"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">' + statusLabel(step) + '</div><div class="life-when">' + esc(when) + "</div></div>";
-    }).join("") + "</div>";
-  }
-
-  function pick(selected, select, id, title, meta) {
-    return '<button type="button" class="pick-item' + (selected ? " is-selected" : "") + '" data-action="select" data-select="' + select + '" data-id="' + esc(id) + '"><span class="pick-body"><span class="pick-title">' + esc(title) + '</span><span class="pick-meta">' + meta + '</span></span>' + icon("chevron") + "</button>";
-  }
-
-  function stepper(steps, current, hrefFor) {
-    var index = steps.findIndex(function (step) { return step.id === current; });
-    return '<ol class="stepper">' + steps.map(function (step, stepIndex) {
-      var cls = stepIndex < index ? "is-done" : stepIndex === index ? "is-current" : "";
-      var mark = stepIndex < index ? "✓" : String(stepIndex + 1);
-      var inner = '<span class="step-index">' + mark + "</span>" + esc(step.label);
-      var body = stepIndex < index && hrefFor ? '<a href="' + hrefFor(step.id) + '">' + inner + "</a>" : inner;
-      return '<li class="' + cls + '">' + body + "</li>";
-    }).join("") + "</ol>";
-  }
-
-  function tabs(links, current) {
-    return '<div class="tabs" role="tablist">' + links.map(function (link) {
-      return '<a class="tab' + (link.id === current ? " is-active" : "") + '" href="' + link.href + '">' + esc(link.label) + "</a>";
-    }).join("") + "</div>";
-  }
-
-  function pager(which, info) {
-    if (info.total === 0) return "";
-    var buttons = '<button type="button" data-action="page" data-which="' + which + '" data-page="' + (info.page - 1) + '"' + (info.page === 1 ? " disabled" : "") + ">Previous</button>";
-    for (var i = 1; i <= info.pages; i++) {
-      buttons += '<button type="button" data-action="page" data-which="' + which + '" data-page="' + i + '" class="' + (i === info.page ? "is-current" : "") + '">' + i + "</button>";
-    }
-    buttons += '<button type="button" data-action="page" data-which="' + which + '" data-page="' + (info.page + 1) + '"' + (info.page === info.pages ? " disabled" : "") + ">Next</button>";
-    return '<div class="pager">' + buttons + "</div>";
-  }
-
-  function slicePage(items, page) {
-    var pages = Math.max(1, Math.ceil(items.length / PAGE) || 1);
-    var current = Math.min(Math.max(1, page || 1), pages);
-    var start = (current - 1) * PAGE;
-    return { items: items.slice(start, start + PAGE), page: current, pages: pages, total: items.length, start: start };
-  }
-
-  function ensureToolWizard() {
-    if (!wizard.tool) wizard.tool = { source: null, file: null, selectedId: null, accessSelectedId: null, ops: [] };
-    return wizard.tool;
-  }
-
-  function prepareOps(ops) {
-    ops.forEach(function (op) {
-      if (toolById(op.id)) op.include = false;
-    });
-    return ops;
-  }
-
-  function ensureEdit(id) {
-    var tool = toolById(id);
-    if (!tool) return null;
-    if (!wizard.edit || wizard.edit.id !== id) wizard.edit = S.clone(tool);
-    return wizard.edit;
-  }
-
-  function blankServer() {
-    return {
-      mode: "create",
-      serverId: null,
-      endpointLocked: "",
-      name: "Ticket resolver",
-      description: "Helps customers' AI agents resolve tickets: create tickets, find similar past tickets and search solution articles.",
-      owner: "ITSM Platform",
-      audience: "public",
-      selectedId: null,
-      accessSelectedId: null,
-      toolIds: [],
-      grants: {},
-      plans: {},
-      plansTouched: false
-    };
-  }
-
-  function ensureServerWizard(mode, serverId) {
-    if (mode === "edit") {
-      var existing = serverById(serverId);
-      if (!existing) return null;
-      if (!wizard.server || wizard.server.mode !== "edit" || wizard.server.serverId !== serverId) {
-        wizard.server = {
-          mode: "edit",
-          serverId: existing.id,
-          endpointLocked: existing.endpoint,
-          name: existing.name,
-          description: existing.description,
-          owner: existing.owner,
-          audience: existing.audience,
-          selectedId: existing.toolIds[0] || null,
-          accessSelectedId: existing.toolIds[0] || null,
-          toolIds: existing.toolIds.slice(),
-          grants: S.clone(existing.grants),
-          plans: S.clone(existing.plans),
-          plansTouched: true
-        };
-      }
-      return wizard.server;
-    }
-    if (!wizard.server || wizard.server.mode !== "create") wizard.server = blankServer();
-    return wizard.server;
-  }
-
-  function findOp(localId) {
-    if (!wizard.tool) return null;
-    return wizard.tool.ops.filter(function (op) { return op.localId === localId; })[0] || null;
-  }
-
-  function parseRoute() {
+  /* ---------- routing ---------- */
+  function route() {
     var raw = (location.hash || "#/tools").replace(/^#/, "");
     var bits = raw.split("?");
-    var parts = bits[0].split("/").filter(Boolean);
     var params = {};
-    new URLSearchParams(bits[1] || "").forEach(function (value, key) { params[key] = value; });
-    return { parts: parts, params: params };
+    new URLSearchParams(bits[1] || "").forEach(function (v, k) { params[k] = v; });
+    return { parts: bits[0].split("/").filter(Boolean), params: params };
   }
-
-  function handleFresh(route) {
-    if (route.params.fresh !== "1") return;
-    if (route.parts[0] === "tools" && route.parts[1] === "new") wizard.tool = null;
-    if (route.parts[0] === "servers" && route.parts[1] === "new") wizard.server = null;
-    if (route.parts[0] === "tools" && route.parts[2] === "edit") wizard.edit = null;
-    if (route.parts[0] === "servers" && route.parts[2] === "edit") wizard.server = null;
-    var clean = location.hash.replace(/([?&])fresh=1&?/, "$1").replace(/[?&]$/, "");
-    history.replaceState(null, "", clean);
+  function hrefWith(changes) {
+    var r = route();
+    var p = Object.assign({}, r.params, changes);
+    var qs = Object.keys(p).filter(function (k) { return p[k] != null && p[k] !== ""; }).map(function (k) { return k + "=" + encodeURIComponent(p[k]); }).join("&");
+    return "#/" + r.parts.join("/") + (qs ? "?" + qs : "");
   }
+  function go(href) { if (location.hash === href) render(); else location.hash = href; }
 
-  function navLink(href, name, label, active, count) {
-    return '<a class="nav-link' + (active ? " is-active" : "") + '" href="' + href + '">' + icon(name) + "<span>" + label + "</span>" + (count ? '<span class="nav-count">' + count + "</span>" : "") + "</a>";
-  }
-
+  /* ---------- shell ---------- */
   function railItem(file, label, active, submenu) {
-    return '<a class="nav-item' + (active ? " is-active" : "") + '" href="#/tools" title="' + esc(label) + '"><img src="icons/' + file + '" alt="">' +
-      (ui.navExpanded ? '<span class="nav-label">' + esc(label) + "</span>" : "") +
+    return '<a class="nav-item' + (active ? " is-active" : "") + '" href="#/tools" title="' + esc(label) + '" aria-label="' + esc(label) + '"><img src="icons/' + file + '" alt="">' +
       (submenu ? '<img class="nav-more" src="icons/nav-more-vertical.svg" alt="">' : "") + "</a>";
   }
-
+  function crumbs(items) {
+    var sep = '<img class="crumb-sep" src="icons/top-chevron-right.svg" alt="">';
+    var html = '<a class="crumb link" href="#/tools">Admin</a>';
+    items.forEach(function (it, i) {
+      html += sep + (it.href && i < items.length - 1 ? '<a class="crumb link" href="' + it.href + '">' + esc(it.label) + "</a>" : '<span class="crumb">' + esc(it.label) + "</span>");
+    });
+    return '<nav class="crumbs" aria-label="Breadcrumb">' + html + "</nav>";
+  }
   function shell(view) {
-    var items = [
-      ["nav-ai-insights.svg", "AI Insights & Reporting", true],
-      ["nav-dashboard.svg", "Dashboard", false],
-      ["nav-tickets.svg", "Tickets", true],
-      ["nav-employee-journey.svg", "Employee Journeys", true],
-      ["nav-problems.svg", "Problems", false],
-      ["nav-changes.svg", "Changes", false],
-      ["nav-releases.svg", "Release", false],
-      ["nav-tasks.svg", "Tasks", false],
-      ["nav-it-operations.svg", "IT Operations", true],
-      ["nav-assets.svg", "Assets", true],
-      ["nav-projects.svg", "Projects", true],
-      ["nav-workload.svg", "Workload", false],
-      ["nav-solution.svg", "Solutions", true],
-      ["nav-analytics.svg", "Reporting", true]
-    ];
-    var navItems = items.map(function (item) { return railItem(item[0], item[1], false, item[2]); }).join("");
-    navItems += railItem("nav-settings-selected.svg", "Admin", true, false);
-    var rail = '<aside class="rail"><div class="rail-logo"><img src="icons/logo-freshservice-mark.svg" width="32" height="32" alt="Freshservice">' +
-      (ui.navExpanded ? '<span class="rail-word">Freshservice</span>' : "") + '</div><nav class="rail-menu">' + navItems + '</nav><div class="rail-foot"><div class="rail-rule"></div>' +
-      railItem("nav-apps-placeholder.svg", "Apps Placeholder", false, false) +
-      railItem("nav-switcher.svg", "Freshworks Switcher", false, false) + "</div></aside>" +
-      '<button type="button" class="rail-knob" data-action="nav" aria-label="Expand navigation"><img src="icons/nav-expand-collapse-button.svg" alt=""></button>';
-    var route = parseRoute();
-    var reviewOpen = route.parts[0] === "reviews" && route.parts[1];
-    var createBtn = reviewOpen
-      ? '<button type="button" class="btn btn-secondary" data-action="open-reject">Reject with reason</button>'
-      : '<a class="btn btn-secondary" href="#/tools/new/source?fresh=1"><img src="icons/top-circle-plus.svg" alt="">Create</a>';
-    var top = '<header class="topbar"><div class="top-left"><img src="icons/top-menu.svg" width="16" height="16" alt="">' + topCrumbs() + '</div><div class="top-right">' +
-      '<label class="global-search"><img src="icons/top-search.svg" alt=""><input placeholder="Search" aria-label="Search"><span class="kbd">/</span></label>' +
-      createBtn +
-      '<div class="top-icons"><img src="icons/top-help.svg" alt=""><span class="bell"><img src="icons/top-notification.svg" alt=""><span class="dot"></span></span><img src="icons/top-marketplace.svg" alt=""></div>' +
-      '<button type="button" class="avatar-btn" data-action="cycle-persona" title="Acting as ' + esc(persona().name) + '"><img class="avatar" src="avatar.png" alt="' + esc(persona().name) + '"></button></div></header>';
-    var foot = view.footer ? '<div class="panel-foot">' + view.footer + "</div>" : "";
-    var toast = ui.toast ? '<div class="toast" role="status"><div class="toast-strip"></div><div class="toast-body"><div><div class="toast-title">' + esc(ui.toast) + "</div></div></div></div>" : "";
-    return '<div class="app' + (ui.navExpanded ? " is-expanded" : "") + '">' + rail + '<div class="workspace">' + top +
-      '<div class="panel"><div class="panel-body" id="content">' + view.body + "</div>" + foot + "</div></div></div>" + (view.overlay || "") + toast;
+    var nav = [
+      ["nav-ai-insights.svg", "AI Insights & Reporting", true], ["nav-dashboard.svg", "Dashboard", false], ["nav-tickets.svg", "Tickets", true],
+      ["nav-employee-journey.svg", "Employee Journeys", true], ["nav-problems.svg", "Problems", false], ["nav-changes.svg", "Changes", false],
+      ["nav-releases.svg", "Releases", false], ["nav-tasks.svg", "Tasks", false], ["nav-it-operations.svg", "IT Operations", true],
+      ["nav-assets.svg", "Assets", true], ["nav-projects.svg", "Projects", true], ["nav-workload.svg", "Workload", false],
+      ["nav-solution.svg", "Solutions", true], ["nav-analytics.svg", "Reporting", true]
+    ].map(function (n) { return railItem(n[0], n[1], false, n[2]); }).join("") + railItem("nav-settings-selected.svg", "Admin", true, false);
+    var rail = '<aside class="rail"><div class="rail-logo"><img src="icons/logo-freshservice-mark.svg" width="32" height="32" alt="Freshservice"></div><nav class="rail-menu" aria-label="Product">' + nav +
+      '</nav><div class="rail-foot"><div class="rail-rule"></div>' + railItem("nav-apps-placeholder.svg", "Apps", false, false) + railItem("nav-switcher.svg", "Freshworks switcher", false, false) +
+      '</div></aside><span class="rail-knob" aria-hidden="true"><img src="icons/nav-expand-collapse-button.svg" alt=""></span>';
+    var top = '<header class="topbar"><div class="top-left"><img src="icons/top-menu.svg" alt="">' + crumbs(view.crumbs) + '</div><div class="top-right">' +
+      '<label class="global-search"><img src="icons/top-search.svg" alt=""><input placeholder="Search" aria-label="Search Freshservice"><span class="kbd">/</span></label>' +
+      '<a class="btn btn-secondary" href="#/tools/new/source?fresh=1"><img src="icons/top-circle-plus.svg" alt="">Create</a>' +
+      '<div class="top-icons"><img src="icons/top-help.svg" alt="Help"><span class="bell"><img src="icons/top-notification.svg" alt="Notifications"><span class="dot"></span></span><img src="icons/top-marketplace.svg" alt="Marketplace"></div>' +
+      '<button type="button" class="avatar-btn" data-act="persona" title="Signed in as ' + esc(me()) + ' (' + esc(persona().role) + '). Click to switch to ' + esc(S.PERSONAS[(state.persona + 1) % S.PERSONAS.length].name) + '."><img class="avatar" src="avatar.png" alt="' + esc(me()) + '"></button></div></header>';
+    var foot = view.footer ? '<div class="panel-foot"><span class="foot-note">' + (view.footer.note || "") + '</span><div class="foot-actions">' + view.footer.actions + "</div></div>" : "";
+    return '<div class="app">' + rail + '<div class="workspace">' + top + '<main class="panel" id="content"><div class="panel-body">' + view.body + "</div>" + foot + "</main></div></div>" +
+      (view.rail || "") + toastHtml();
+  }
+  function toastHtml() {
+    var t = ui.toast;
+    if (!t) return "";
+    return '<div class="toast' + (t.kind === "info" ? " is-info" : "") + '" role="status"><div class="toast-strip"></div><div class="toast-body">' + ico(t.kind === "info" ? "CircleInfo" : "CircleCheck") +
+      '<div class="toast-text"><span class="strong">' + esc(t.title) + "</span>" + (t.text ? '<span class="caption">' + esc(t.text) + "</span>" : "") + (t.link ? '<a href="' + t.link.href + '" data-act="toast-close">' + esc(t.link.label) + "</a>" : "") +
+      '</div><button type="button" class="icon-btn" data-act="toast-close" aria-label="Dismiss">' + ico("CrossSmall") + "</button></div></div>";
+  }
+  function toast(t) {
+    ui.toast = t;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { ui.toast = null; render(); }, 6000);
   }
 
-  function notFound(crumbs) {
-    return page(crumbs, '<div class="empty"><strong>That record is not in the studio.</strong><p class="mt8">Reset demo data if you were in the middle of an older session.</p><p class="mt16"><a class="btn btn-secondary" href="#/tools">Back to tools</a></p></div>');
+  /* ---------- shared components ---------- */
+  function inline(kind, html, extra) {
+    var icon = { info: "CircleInfo", error: "CircleError", warning: "Warning", success: "CircleCheck" }[kind];
+    return '<div class="inline inline-' + kind + '" role="' + (kind === "error" ? "alert" : "status") + '"><span class="inline-ico">' + ico(icon) + '</span><div class="inline-body"><p>' + html + "</p>" + (extra || "") + "</div></div>";
   }
-
-  function banners(record, type) {
-    var html = "";
-    var pending = pendingFor(type, record.id);
-    var me = persona().name;
-    if (pending) {
-      var text;
-      if (pending.maker === me) text = "You asked " + pending.reviewer + " to approve production. A different person has to sign off.";
-      else if (me === pending.reviewer) text = pending.maker + " asked to move this to production. You are the reviewer: someone other than the maker must approve. Check the description, safety hint, and inputs.";
-      else text = pending.maker + " asked " + pending.reviewer + " to approve production.";
-      html += '<div class="banner banner-info"><p>' + esc(text) + ' <a href="#/reviews/' + pending.id + '">View request</a></p></div>';
-    }
-    if (record.rejection && record.status !== "production") {
-      html += '<div class="banner banner-warning"><p>' + esc(record.rejection.by) + " sent this back: " + esc(record.rejection.reason) + "</p></div>";
-    }
-    if (record.status === "deprecated") {
-      html += '<div class="banner banner-warning"><p>This tool is deprecated. It stays in the registry for history and cannot be added to a server.</p></div>';
-    }
-    return html;
-  }
-
-  function tag(text, kind) {
-    if (kind === "white") return '<span class="tag tag-white">' + esc(text) + "</span>";
-    return '<span class="tag tag-' + kind + '">' + esc(text) + "</span>";
-  }
-
-  function statusTag(status) {
-    var map = { production: ["Production", "green"], published: ["Published", "green"], staging: ["Staging", "blue"], draft: ["Draft", "grey"], deprecated: ["Deprecated", "red"], validated: ["Validated", "white"], waiting: ["Waiting for approval", "orange"] };
-    var pair = map[status] || [statusLabel(status), "grey"];
-    return tag(pair[0], pair[1]);
-  }
-
-  function sortHead(label) {
-    return '<th><div class="th"><span>' + label + '</span><img src="icons/ui-sorting.svg" alt=""></div></th>';
-  }
-
-  function pagerBar() {
-    var pages = [1, 2, 3, 4, 5, 6, 7, 8];
-    var html = '<div class="pager"><button type="button" class="pg-arrow is-off" disabled>‹</button>';
-    pages.forEach(function (n) {
-      html += '<button type="button" class="' + (n === 1 ? "is-current" : "") + '" data-action="page" data-which="tools" data-page="' + n + '">' + n + "</button>";
-    });
-    html += '<span>…</span><button type="button" data-action="page" data-which="tools" data-page="16">16</button><button type="button" class="pg-arrow">›</button></div>';
-    return html;
-  }
-
-  var REGISTRY_ROWS = [
-    ["createTicket", "Create ticket", "Tickets", "Internal + external", "ITSM Platform", "production", "3 servers", "2 days ago"],
-    ["findSimilarTickets", "Find similar tickets", "Tickets", "Internal", "Freddy AI", "validated", "Not used yet", "Today"],
-    ["getTicketActivities", "Get ticket activities", "Tickets", "Internal", "ITSM Platform", "staging", "1 server", "5 days ago"],
-    ["getAssetDependencies", "Get asset dependencies", "Assets", "Internal + external", "ITAM", "production", "2 servers", "1 week ago"],
-    ["updateChangeRequest", "Update change request", "Changes", "Internal", "ITOM", "draft", "Not used yet", "Today"],
-    ["getRequesterV1", "Get requester (v1)", "Requesters", "Internal", "ITSM Platform", "deprecated", "Not used yet", "3 months ago"]
-  ];
-
-  function registryTable(rows) {
-    return '<table class="table"><colgroup><col style="width:330px"><col style="width:140px"><col style="width:170px"><col style="width:170px"><col style="width:150px"><col style="width:130px"><col style="width:198px"></colgroup><thead><tr>' +
-      ["Tool", "Module", "Access", "Owner", "Status", "Used in", "Last updated"].map(sortHead).join("") +
-      "</tr></thead><tbody>" + rows.map(function (row) {
-        return '<tr data-href="#/tools/' + row[0] + '"><td><a class="rowlink" href="#/tools/' + row[0] + '"><div class="cell-title">' + esc(row[1]) + '</div><div class="cell-sub">' + esc(row[0]) + "</div></a></td><td>" + esc(row[2]) + "</td><td>" + esc(row[3]) + "</td><td>" + esc(row[4]) + "</td><td>" + statusTag(row[5]) + "</td><td>" + esc(row[6]) + "</td><td>" + esc(row[7]) + "</td></tr>";
-      }).join("") + "</tbody></table>";
-  }
-
-  function kpiRow(cards) {
-    return '<div class="kpis">' + cards.map(function (card) {
-      return '<div class="kpi"><div class="k">' + esc(card[0]) + '</div><div class="v">' + esc(card[1]) + '</div><div class="s">' + esc(card[2]) + "</div></div>";
+  function tabs(list, current, attr) {
+    return '<div class="tabs" role="tablist">' + list.map(function (t) {
+      var on = t.id === current;
+      return t.href
+        ? '<a class="tab' + (on ? " is-active" : "") + '" role="tab" aria-selected="' + on + '" href="' + t.href + '">' + esc(t.label) + "</a>"
+        : '<button type="button" class="tab' + (on ? " is-active" : "") + '" role="tab" aria-selected="' + on + '" ' + attr + '="' + t.id + '">' + esc(t.label) + "</button>";
     }).join("") + "</div>";
   }
+  function stepper(steps, current, hrefFor) {
+    var idx = steps.map(function (s) { return s.id; }).indexOf(current);
+    return '<ol class="stepper" aria-label="Progress">' + steps.map(function (s, i) {
+      var cls = i < idx ? "is-done" : i === idx ? "is-current" : "";
+      var inner = '<span class="step-dot">' + (i < idx ? ico("Check") : i + 1) + '</span><span class="step-label">' + esc(s.label) + "</span>";
+      var item = i < idx && hrefFor ? '<a class="step ' + cls + '" href="' + hrefFor(s.id) + '">' + inner + "</a>" : '<span class="step ' + cls + '"' + (i === idx ? ' aria-current="step"' : "") + ">" + inner + "</span>";
+      return "<li>" + item + "</li>" + (i < steps.length - 1 ? '<li aria-hidden="true" class="step-sep">' + ico("ChevronRight") + "</li>" : "");
+    }).join("") + "</ol>";
+  }
+  function kpis(cards) {
+    return '<div class="kpis">' + cards.map(function (c) {
+      return '<div class="kpi"><span class="kpi-label">' + esc(c[0]) + '</span><span class="kpi-value">' + esc(c[1]) + '</span><span class="kpi-sub">' + esc(c[2]) + "</span></div>";
+    }).join("") + "</div>";
+  }
+  function field(label, control, help, error) {
+    return '<label class="field"><span class="field-label">' + esc(label) + "</span>" + control + (error ? '<span class="field-help is-error">' + esc(error) + "</span>" : help ? '<span class="field-help">' + help + "</span>" : "") + "</label>";
+  }
+  function input(model, value, opts) {
+    opts = opts || {};
+    return '<input class="control' + (opts.error ? " is-error" : "") + (opts.locked ? " is-locked" : "") + '" id="f-' + model.replace(/\W/g, "-") + '" data-model="' + model + '" value="' + esc(value) + '"' +
+      (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : "") + (opts.locked ? " readonly" : "") + (opts.disabled ? " disabled" : "") + ">";
+  }
+  function textarea(model, value, opts) {
+    opts = opts || {};
+    return '<textarea class="control" rows="' + (opts.rows || 3) + '" id="f-' + model.replace(/\W/g, "-") + '" data-model="' + model + '"' + (opts.placeholder ? ' placeholder="' + esc(opts.placeholder) + '"' : "") + ">" + esc(value) + "</textarea>";
+  }
+  function select(model, value, options) {
+    return '<select class="control" id="f-' + model.replace(/\W/g, "-") + '" data-model="' + model + '">' + options.map(function (o) {
+      var v = typeof o === "string" ? o : o.value, l = typeof o === "string" ? o : o.label;
+      return '<option value="' + esc(v) + '"' + (String(v) === String(value) ? " selected" : "") + ">" + esc(l) + "</option>";
+    }).join("") + "</select>";
+  }
+  function checkbox(attrs, checked, label, sub, disabled) {
+    return '<label class="check"><input type="checkbox" ' + attrs + (checked ? " checked" : "") + (disabled ? " disabled" : "") + "><span>" + esc(label) + (sub ? '<span class="check-sub">' + esc(sub) + "</span>" : "") + "</span></label>";
+  }
+  function choice(on, act, value, iconName, title, desc, disabled) {
+    return '<button type="button" class="choice' + (on ? " is-on" : "") + '" data-act="' + act + '" data-value="' + value + '" role="radio" aria-checked="' + on + '"' + (disabled ? " disabled" : "") + '><span class="choice-head"><span class="choice-ico">' + ico(iconName) +
+      '</span><span class="radio" aria-hidden="true"></span></span><span class="choice-text"><span class="choice-title">' + esc(title) + '</span><span class="choice-desc">' + esc(desc) + "</span></span></button>";
+  }
+  function btn(label, opts) {
+    opts = opts || {};
+    var cls = "btn btn-" + (opts.kind || "secondary");
+    var inner = (opts.icon ? ico(opts.icon) : "") + esc(label);
+    if (opts.href && !opts.disabled) return '<a class="' + cls + '" href="' + opts.href + '">' + inner + "</a>";
+    return '<button type="button" class="' + cls + '"' + (opts.act ? ' data-act="' + opts.act + '"' : "") + (opts.data || "") + (opts.disabled ? " disabled" : "") + ">" + inner + "</button>";
+  }
+  function preview(t) {
+    return '<div class="section"><h3 class="section-title">How AI clients see this tool</h3><div class="preview"><span>name: ' + esc(t.id) + "</span><span>description: " + esc(shortDesc(t.description)) + "</span><span>annotations: " + esc(annotation(t.safety)) + "</span></div></div>";
+  }
+  function railShell(opts) {
+    return '<div class="backdrop" data-act="rail-close"></div><aside class="rail-panel" role="dialog" aria-modal="true" aria-labelledby="rail-title"><button type="button" class="rail-close" data-act="rail-close" aria-label="Close panel">' + ico("CrossSmall") +
+      '</button><div class="rail-body">' + opts.body + '</div><div class="rail-foot">' + (opts.note ? '<span class="foot-note">' + opts.note + "</span>" : "") + opts.footer + "</div></aside>";
+  }
+  function railHead(title, meta, tagsHtml) {
+    return '<div class="rail-head"><h2 class="rail-title" id="rail-title">' + esc(title) + "</h2>" + (meta ? '<p class="rail-meta">' + esc(meta) + "</p>" : "") + (tagsHtml ? '<div class="tags">' + tagsHtml + "</div>" : "") + "</div>";
+  }
 
+  /* =====================================================================
+     Tools tab (U1.1 to U1.3) with the tool details rail (U1.4, U4.4, U5.x)
+     ===================================================================== */
   function studioHead(tab) {
-    return '<div><h1 class="page-title">MCP Self-serve Studio</h1><p class="page-sub">Register APIs as MCP tools, then bundle them into virtual MCP servers for Freshworks AI agents and customers.</p></div>' +
-      '<div class="tabs"><a class="tab' + (tab === "tools" ? " is-active" : "") + '" href="#/tools">Tools</a><a class="tab' + (tab === "servers" ? " is-active" : "") + '" href="#/servers">Virtual MCP servers</a></div>';
+    return '<div class="page-head"><h1 class="page-title">MCP Self-serve Studio</h1><p class="page-sub">Register APIs as MCP tools, then bundle them into virtual MCP servers for Freshworks AI agents and customers.</p></div>' +
+      tabs([{ id: "tools", label: "Tools", href: "#/tools" }, { id: "servers", label: "Virtual MCP servers", href: "#/servers" }], tab);
   }
-
-  function viewTools() {
-    var q = (ui.filters.tools.q || "").trim().toLowerCase();
-    var rows = REGISTRY_ROWS.filter(function (row) {
-      if (!q) return true;
-      return (row[0] + " " + row[1] + " " + row[3] + " " + row[4]).toLowerCase().indexOf(q) !== -1 || (q.indexOf("post /api/v2/tickets") !== -1 && row[0] === "createTicket");
-    });
-    var empty = q === "reset password" || (q && !rows.length);
-    if (q.indexOf("post /api/v2/tickets") !== -1) rows = REGISTRY_ROWS.filter(function (row) { return row[0] === "createTicket"; });
-    var body = studioHead("tools");
-    body += kpiRow([
-      ["Total tools", "92", "All tools in the studio"],
-      ["In production", "71", "77% of 92 tools"],
-      ["Available to internal servers", "64", "70% of 92 tools"],
-      ["Available to public servers", "38", "41% of 92 tools"]
-    ]);
-    if (q.indexOf("post /api/v2/tickets") !== -1) {
-      body += '<div class="inline inline-info"><span class="inline-ico">i</span><p>A tool for POST /api/v2/tickets already exists: Create ticket (createTicket). Open it and reuse it instead of adding a duplicate.</p></div>';
-    }
-    body += '<div class="table-card"><div class="table-toolbar"><label class="table-search"><img src="icons/ui-search.svg" alt=""><input id="m-flt-tools-q" data-model="flt.tools.q" placeholder="Search by tool name, ID, owner or endpoint" value="' + esc(ui.filters.tools.q) + '"></label><div class="table-actions"><button type="button" class="btn btn-secondary" data-action="mine">Filter <img src="icons/ui-chevron-down.svg" alt=""></button><a class="btn btn-primary" href="#/tools/new/source?fresh=1"><img src="icons/ui-circle-plus.svg" alt="">Add tool</a></div></div>';
-    if (empty) {
-      body += '<div class="empty"><strong>No tools match these filters</strong><p class="hint-12">Try a different search or clear the filters. If the tool doesn\'t exist yet, you can add it.</p><p class="mt16"><button type="button" class="btn btn-secondary" data-action="clear-search">Clear filters</button></p></div>';
-    } else {
-      body += registryTable(rows) + pagerBar();
-    }
-    body += "</div>";
-    return page(crumbHtml([{ label: "MCP Self-serve Studio" }]), body);
+  function toolKpis() {
+    var seedProd = SEED.tools.filter(function (t) { return t.status === "production"; });
+    var prod = state.tools.filter(function (t) { return t.status === "production"; });
+    function delta(filter) { return prod.filter(filter).length - seedProd.filter(filter).length; }
+    var total = S.BASE.tools + state.createdIds.length;
+    var p = S.BASE.production + delta(function () { return true; });
+    var i = S.BASE.internal + delta(function (t) { return t.access !== "external"; });
+    var x = S.BASE.public + delta(function (t) { return t.access !== "internal"; });
+    function pct(n) { return Math.round((n / total) * 100) + "% of " + total + " tools"; }
+    return kpis([["Total tools", total, "All tools in the studio"], ["In production", p, pct(p)], ["Available to internal servers", i, pct(i)], ["Available to public servers", x, pct(x)]]);
   }
-
-  function viewTool(id, tab, params) {
-    var tool = toolById(id);
-    if (!tool) return notFound(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools", href: "#/tools" }, { label: "Not found" }]));
-    var pending = pendingFor("tool", tool.id);
-    var actions = [];
-    if (tool.status === "draft" || tool.status === "validated" || tool.status === "staging") actions.push(linkBtn("#/tools/" + tool.id + "/edit?fresh=1", "Edit"));
-    if (tool.status === "draft") {
-      actions.push(opProblems(tool).length ? disabledPrimary("Validate") : '<button type="button" class="btn btn-primary" data-action="validate" data-type="tool" data-id="' + tool.id + '">Validate</button>');
-    }
-    if (tool.status === "validated") actions.push('<button type="button" class="btn btn-primary" data-action="promote" data-type="tool" data-id="' + tool.id + '">Promote to staging</button>');
-    if (tool.status === "staging" && !pending) actions.push(linkBtn("#/tools/" + tool.id + "/request-approval", "Request production approval", "primary"));
-    if (pending) actions.push(linkBtn("#/reviews/" + pending.id, "View request", "primary"));
-    var body = banners(tool, "tool");
-    if (params.just === "1") body += '<div class="banner banner-success"><p>Approved and now live in production. Servers can include it, within the role ceiling and the plans below.</p></div>';
-    body += '<div class="kicker">' + badge(statusLabel(tool.status), tool.status) + badge(safetyLabel(tool.safety), tool.safety) + badge(accessLabel(tool.access), "neutral") + "</div>";
-    body += '<div class="page-head"><div><h1 class="page-title">' + esc(tool.name) + '</h1><div class="pathline"><span class="method method-' + esc(tool.method) + '">' + esc(tool.method) + '</span><span class="mono">' + esc(tool.path) + "</span></div></div><div class=\"head-actions\">" + actions.join("") + "</div></div>";
-    body += lifecycle(tool, pending);
-    var base = "#/tools/" + tool.id;
-    body += tabs([
-      { id: "overview", label: "Overview", href: base },
-      { id: "inputs", label: "Inputs (" + tool.inputs.length + ")", href: base + "?tab=inputs" },
-      { id: "access", label: "Access", href: base + "?tab=access" },
-      { id: "availability", label: "Availability", href: base + "?tab=availability" },
-      { id: "used", label: "Used in", href: base + "?tab=used" }
-    ], tab);
-    if (tab === "inputs") {
-      body += inputsTable(tool.inputs);
-    } else if (tab === "access") {
-      var matrix = matrixTable(tool.matrix, null, "readonly", tool.id);
-      var requests = state.wider.filter(function (item) { return item.toolId === tool.id; });
-      body += '<div class="block stack-wide"><p class="prose">This matrix is the ceiling. Read defaults to every role, Write to Admin and Agent, and Delete to Admin only. A virtual server can turn a permission off. It cannot turn one on.</p><p class="fine mt16">' + esc(describeMatrix(tool.matrix)) + "</p></div>";
-      body += '<div class="block">' + matrix.html + "</div>";
-      body += '<div class="block"><h2 class="section-title">Wider access requests</h2>' + (requests.length ? requests.map(function (item) {
-        var what = item.kind === "audience" ? "Allow this tool on public servers" : "Allow " + S.PERM_LABEL[item.perm] + " for " + S.ROLE_LABEL[item.role];
-        var decide = item.status === "pending" && item.maker !== persona().name
-          ? '<div class="cluster mt16"><button type="button" class="btn btn-primary" data-action="approve-wider" data-id="' + item.id + '">Approve wider access</button><button type="button" class="btn btn-secondary" data-action="decline-wider" data-id="' + item.id + '">Decline</button></div>'
-          : "";
-        return '<div class="input-card"><div class="strong">' + esc(what) + "</div><p class=\"fine mt8\">" + esc(item.maker) + " · " + esc(item.created) + " · " + esc(statusLabel(item.status === "approved" ? "production" : item.status === "declined" ? "deprecated" : "staging")).replace("Production", "Approved").replace("Deprecated", "Declined").replace("Staging", "Pending") + "</p>" + (item.note ? '<p class="mt8">' + esc(item.note) + "</p>" : "") + decide + "</div>";
-      }).join("") : '<p class="fine">No open requests. A server asks here when it needs a permission this ceiling does not allow.</p>') + "</div>";
-    } else if (tab === "availability") {
-      body += '<div class="stack"><p class="prose">Derived from the module. Servers that include this tool can only be offered on these products and plans, and they can narrow further.</p><p class="strong">' + esc(offeredPhrase(tool.plans)) + "</p></div>";
-    } else if (tab === "used") {
-      var users = serversUsing(tool.id);
-      body += users.length ? '<table class="table"><thead><tr><th>Server</th><th>Audience</th><th>Status</th><th>Endpoint</th></tr></thead><tbody>' + users.map(function (server) {
-        return '<tr data-href="#/servers/' + server.id + '"><td><a class="rowlink" href="#/servers/' + server.id + '"><div class="name">' + esc(server.name) + "</div></a></td><td>" + esc(audienceLabel(server.audience)) + "</td><td>" + badge(statusLabel(server.status), server.status) + '</td><td class="mono">' + esc(server.endpoint) + "</td></tr>";
-      }).join("") + "</tbody></table>" : '<div class="empty"><strong>Not used yet.</strong><p>Add it to a virtual server when you are ready to expose it.</p></div>';
-    } else {
-      var report = readiness(tool);
-      body += '<div class="facts"><div class="fact"><span class="k">Tool ID</span><span class="v mono">' + esc(tool.id) + '</span></div><div class="fact"><span class="k">Module</span><span class="v">' + esc(tool.module) + '</span></div><div class="fact"><span class="k">Owner</span><span class="v">' + esc(tool.owner) + '</span></div><div class="fact"><span class="k">Version</span><span class="v">' + esc(tool.version) + (tool.status === "staging" ? " · in staging since " + esc((tool.history && tool.history.staging) || "today") : "") + "</span></div></div>";
-      body += '<div class="block"><h2 class="section-title">Description the AI reads</h2><p class="prose">' + esc(tool.description) + "</p></div>";
-      body += '<div class="block">' + aiBlock(tool) + "</div>";
-      body += '<div class="block">' + checklist(report.checks) + "</div>";
-      if (tool.approvedBy) body += '<p class="fine mt24">Approved by ' + esc(tool.approvedBy) + " · " + esc(tool.approvedOn) + "</p>";
-    }
-    return page(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools", href: "#/tools" }, { label: tool.name }]), body);
+  function orderedTools() {
+    var created = state.createdIds.slice().reverse().map(toolById).filter(Boolean);
+    var rest = state.tools.filter(function (t) { return state.createdIds.indexOf(t.id) === -1; });
+    return created.concat(rest);
   }
-
-  function sourceChoices(tw) {
-    var tiles = ["API", "Knowledge Graph", "Search", "Skill", "Workflow", "Composite"].map(function (name) {
-      return '<button type="button" class="tile' + (name === "API" ? " is-selected" : "") + '" data-action="choose-source"><span class="tile-ico">' + esc(name.slice(0, 1)) + "</span>" + esc(name) + "</button>";
-    }).join("");
-    var drop = tw.file
-      ? '<div class="drop"><strong>' + esc(tw.file.name) + "</strong>&nbsp;" + esc(tw.file.size) + "</div>"
-      : '<button type="button" class="drop" data-action="attach-zip"><strong>Upload spec</strong>&nbsp;or drop a file here</button>';
-    return '<div><div class="section-title">What are you exposing?</div><div class="tiles">' + tiles + "</div></div>" +
-      '<div class="segment"><button type="button" class="is-on">Upload Spec</button><button type="button" data-action="manual-endpoint">Enter endpoint</button></div>' +
-      '<p class="hint-12">OpenAPI or Swagger spec (OpenAPI 3.x or Swagger 2.0 JSON, up to 40MB)</p>' + drop +
-      '<div class="link-row"><button type="button" class="btn btn-link" data-action="attach-zip">Try a sample spec</button><button type="button" class="btn btn-link" data-action="manual-endpoint">Enter an endpoint manually</button></div>';
+  function sortHead(label) { return '<th scope="col"><div class="th"><span>' + label + '</span><img src="icons/ui-sorting.svg" alt=""></div></th>'; }
+  function pager(page, pages) {
+    if (pages <= 1) return '<div class="pager"><button type="button" class="pg-arrow" disabled aria-label="Previous page">' + ico("ChevronLeft") + '</button><button type="button" class="is-current" aria-current="page">1</button><button type="button" class="pg-arrow" disabled aria-label="Next page">' + ico("ChevronRight") + "</button></div>";
+    var html = '<div class="pager"><button type="button" class="pg-arrow" data-act="page" data-page="' + (page - 1) + '"' + (page === 1 ? " disabled" : "") + ' aria-label="Previous page">' + ico("ChevronLeft") + "</button>";
+    for (var n = 1; n <= pages; n++) html += '<button type="button" data-act="page" data-page="' + n + '"' + (n === page ? ' class="is-current" aria-current="page"' : "") + ">" + n + "</button>";
+    return html + '<button type="button" class="pg-arrow" data-act="page" data-page="' + (page + 1) + '"' + (page === pages ? " disabled" : "") + ' aria-label="Next page">' + ico("ChevronRight") + "</button></div>";
   }
-
-  function viewToolWizard(step) {
-    var tw = ensureToolWizard();
-    var crumbs = crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools", href: "#/tools" }, { label: "Create tool" }]);
-    var steps = [{ id: "source", label: "Source" }, { id: "configure", label: "Configure" }, { id: "access", label: "Access" }];
-    var head = '<div><h1 class="page-title">Create new tool</h1><p class="page-sub">Turn an API into an MCP tool. Each operation you select becomes its own tool.</p></div>';
-    head += stepper(steps, step, function (id) { return "#/tools/new/" + id; });
-    if ((step === "configure" || step === "access") && !tw.ops.length) {
-      tw.ops = S.zipOps();
-      tw.ops.forEach(function (op) { op.include = true; });
-      tw.selectedId = tw.ops[0].localId;
-      tw.source = "zip";
-      tw.file = { name: "freshservice-api-spec-draft.zip", size: "2.4 MB" };
-    }
-    if (step === "source") {
-      var ready = tw.source === "api" || (tw.source === "zip" && tw.file);
-      return page(crumbs, head + sourceChoices(tw), footerBar("Step 1 of 3", linkBtn("#/tools", "Cancel") + (ready ? linkBtn("#/tools/new/configure", "Continue", "primary") : disabledPrimary("Continue"))));
-    }
-    if (step === "configure") {
-      if (!tw.selectedId || !findOp(tw.selectedId)) tw.selectedId = tw.ops[0].localId;
-      var selected = findOp(tw.selectedId);
-      var problems = configureProblems(tw.ops);
-      var list = '<div class="tool-list"><h2>Selected tools (' + tw.ops.filter(function (op) { return op.include; }).length + ")</h2>"
-        + (tw.ops.length > 6 ? '<div class="list-search"><input class="control" id="m-listq" data-model="listq" placeholder="Filter operations" value="' + esc(ui.listq) + '"></div>' : "")
-        + tw.ops.filter(function (op) {
-          var q = ui.listq.trim().toLowerCase();
-          return !q || (op.name + " " + op.path + " " + op.id).toLowerCase().indexOf(q) !== -1;
-        }).map(function (op) {
-          var ready = readiness(op);
-          var hint = tag(safetyLabel(op.safety), op.safety === "write" ? "orange" : op.safety === "delete" ? "red" : "blue");
-          var stateTag = !op.include ? tag("Excluded", "grey") : ready.ok ? tag("Ready", "green") : tag("Needs a fix", "orange");
-          var meta = esc(op.method) + " " + esc(op.path) + "<br>" + hint + stateTag + " <span>· " + op.inputs.length + " inputs</span>";
-          return pick(op.localId === selected.localId, "op", op.localId, op.name, meta);
-        }).join("") + "</div>";
-      var detail = '<div class="tool-detail"><div class="detail-head"><h2>' + esc(selected.name) + '</h2><a class="btn btn-secondary" href="#/tools/' + esc(selected.id) + '/edit?fresh=1">Edit details</a></div>';
-      detail += '<div class="tabs"><button type="button" class="tab' + (ui.pane !== "inputs" ? " is-active" : "") + '" data-action="pane" data-pane="details">Details</button><button type="button" class="tab' + (ui.pane === "inputs" ? " is-active" : "") + '" data-action="pane" data-pane="inputs">Inputs (' + selected.inputs.length + ")</button></div>";
-      if (ui.pane === "inputs") {
-        detail += inputEditor(selected.inputs, "op", selected.localId);
-      } else {
-        var shown = selected.id === "findSimilarTickets"
-          ? "Finds tickets similar to a given ticket, based on its subject and description. Use it to suggest past resolutions. Returns up to 10 tickets with their IDs and subjects."
-          : ((selected.description || "").trim().length >= 40 ? selected.description : "Not set yet. The spec has no summary for this operation.");
-        var aiDesc = selected.id === "findSimilarTickets" ? "Finds tickets similar to a given ticket… Returns up to 10 tickets." : (shown === "Not set yet. The spec has no summary for this operation." ? "(missing)" : shown);
-        detail += '<div class="kv">'
-          + '<div class="kv-row"><div class="k">Tool ID</div><div class="v">' + esc(selected.id) + "</div></div>"
-          + '<div class="kv-row"><div class="k">Display name</div><div class="v">' + esc(selected.name) + "</div></div>"
-          + '<div class="kv-row"><div class="k">Description the AI reads</div><div class="v">' + esc(shown) + "</div></div>"
-          + '<div class="kv-row"><div class="k">Module</div><div class="v">' + esc(selected.module) + "</div></div>"
-          + '<div class="kv-row"><div class="k">Owner</div><div class="v">ITSM Platform</div></div>'
-          + '<div class="kv-row"><div class="k">Safety hint</div><div class="v">' + tag(safetyLabel(selected.safety), selected.safety === "write" ? "orange" : "blue") + "</div></div>"
-          + "</div><div><div class=\"section-title\">How AI clients see this tool</div><div class=\"ai-box\">name: " + esc(selected.id) + "<br>description: " + esc(aiDesc) + "<br>annotations: " + (selected.safety === "read" ? "readOnlyHint = true" : "readOnlyHint = false") + "</div></div>";
-      }
-      detail += "</div>";
-      var next = linkBtn("#/tools/new/access", "Continue", "primary");
-      return page(crumbs, head + '<div class="master">' + list + detail + "</div>", footerBar("", linkBtn("#/tools/new/source", "Back") + next));
-    }
-    var included = tw.ops.filter(function (op) { return op.include; });
-    if (!tw.accessSelectedId || !included.some(function (op) { return op.localId === tw.accessSelectedId; })) tw.accessSelectedId = included[0] ? included[0].localId : null;
-    var current = included.filter(function (op) { return op.localId === tw.accessSelectedId; })[0];
-    var listAccess = '<div class="split-list"><div class="split-head"><h2>Selected tools (' + included.length + ')</h2></div>' + included.map(function (op) {
-      var meta = '<span class="method method-' + esc(op.method) + '">' + esc(op.method) + '</span><span class="pick-path">' + esc(op.path) + "</span>";
-      return pick(current && op.localId === current.localId, "op-access", op.localId, op.name, meta);
+  function filterMenu() {
+    var opts = [["all", "All statuses"], ["production", "Production"], ["staging", "Staging"], ["validated", "Validated"], ["draft", "Draft"], ["deprecated", "Deprecated"]];
+    return '<div class="menu" role="menu"><div class="menu-label">Status</div>' + opts.map(function (o) {
+      return '<button type="button" class="menu-item' + (ui.status === o[0] ? " is-on" : "") + '" role="menuitemradio" aria-checked="' + (ui.status === o[0]) + '" data-act="filter" data-value="' + o[0] + '"><span>' + o[1] + "</span>" + (ui.status === o[0] ? ico("Check") : "") + "</button>";
     }).join("") + "</div>";
-    var detailAccess = '<div class="split-detail">';
-    if (!current) {
-      detailAccess += '<div class="empty"><strong>No operations included.</strong><p>Go back and include at least one.</p></div>';
+  }
+
+  function viewTools(params) {
+    var q = ui.q.trim().toLowerCase();
+    var rows = orderedTools().filter(function (t) {
+      if (ui.status !== "all" && t.status !== ui.status) return false;
+      if (!q) return true;
+      return [t.name, t.id, t.owner, t.module, t.path, t.method + " " + t.path].join(" ").toLowerCase().indexOf(q) !== -1;
+    });
+    var exact = q ? state.tools.filter(function (t) { return (t.method + " " + t.path).toLowerCase() === q; })[0] : null;
+    var pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    ui.page = Math.min(ui.page, pages);
+    var shown = rows.slice((ui.page - 1) * PAGE_SIZE, ui.page * PAGE_SIZE);
+    var body = studioHead("tools") + toolKpis();
+    if (exact) body += inline("info", "A tool for " + esc(exact.method + " " + exact.path) + " already exists: " + esc(exact.name) + " (" + esc(exact.id) + "). Open it instead of adding the same endpoint again.", btn("Open " + exact.name, { kind: "link", href: "#/tools?tool=" + exact.id }));
+    var filterCount = ui.status !== "all" ? 1 : 0;
+    body += '<div class="table-card"><div class="table-toolbar"><label class="search">' + ico("Search") + '<input id="f-q" data-model="q" placeholder="Search by tool name, ID, owner or endpoint" aria-label="Search tools" value="' + esc(ui.q) + '"></label>' +
+      '<div class="table-actions"><button type="button" class="btn btn-secondary" data-act="menu" aria-haspopup="menu" aria-expanded="' + ui.menu + '">' + ico("filter") + "Filter" + (filterCount ? " (" + filterCount + ")" : "") + ico("chevdown") + "</button>" +
+      (ui.menu ? filterMenu() : "") + btn("Add tool", { kind: "primary", icon: "circleplus", href: "#/tools/new/source?fresh=1" }) + "</div></div>";
+    if (!rows.length) {
+      body += '<div class="empty"><img src="icons/ui/empty-not-found.svg" alt=""><h2 class="title-16">No tools match these filters</h2><p>Try a different search or clear the filters. If the tool doesn\'t exist yet, you can add it.</p>' + btn("Clear filters", { act: "clear-filters" }) + "</div>";
     } else {
-      var matrix = matrixTable(current.matrix, null, "op", current.localId);
-      detailAccess += '<div class="stack stack-wide"><div><h2 class="section-title">' + esc(current.name) + '</h2><p class="prose">Who can call this tool, and where it may be offered. Servers can only narrow these choices.</p></div>';
-      detailAccess += '<div class="field"><span class="field-label">Visibility</span><button type="button" class="choice' + (current.access === "internal" ? " is-selected" : "") + '" data-action="access-set" data-scope="op" data-id="' + esc(current.localId) + '" data-value="internal"><span class="dot"></span><span class="choice-body"><span class="choice-title">Internal</span><span class="fine">Freshworks AI agents only, such as Freddy and digital workers.</span></span></button><button type="button" class="choice' + (current.access === "both" ? " is-selected" : "") + '" data-action="access-set" data-scope="op" data-id="' + esc(current.localId) + '" data-value="both"><span class="dot"></span><span class="choice-body"><span class="choice-title">Internal + external</span><span class="fine">Also available to customers’ own clients, such as Claude or Cursor.</span></span></button></div>';
-      detailAccess += '<div class="field"><span class="field-label">Role ceiling</span><p class="fine">Defaults: Read for every role, Write for Admin and Agent, Delete for Admin only.</p>' + matrix.html + "</div>";
-      detailAccess += '<div class="field"><span class="field-label">Availability</span>' + plansEditor(current.plans, "op", current.localId, null) + "</div></div>";
-    }
-    detailAccess += "</div>";
-    var saveIssues = [];
-    included.forEach(function (op) { opProblems(op).forEach(function (issue) { saveIssues.push(op.name + ": " + issue); }); });
-    if (!included.length) saveIssues.push("Include at least one operation");
-    var saveBtn = saveIssues.length ? disabledPrimary("Save as draft") : '<button type="button" class="btn btn-primary" data-action="save-tools">Save as draft</button>';
-    return page(crumbs, head + '<div class="split">' + listAccess + detailAccess + "</div>", footerBar(saveIssues[0] ? esc(saveIssues[0]) : "Step 3 of 3", linkBtn("#/tools/new/configure", "Back") + saveBtn));
-  }
-
-  function viewToolEdit(id) {
-    var edit = ensureEdit(id);
-    var crumbs = crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools", href: "#/tools" }, { label: id, href: "#/tools/" + id }, { label: "Edit" }]);
-    if (!edit) return notFound(crumbs);
-    if (edit.status === "production" || edit.status === "deprecated") {
-      return page(crumbs, '<div class="empty"><strong>This tool can’t be edited in place.</strong><p>' + (edit.status === "production" ? "It is live. The published contract stays as approved." : "Deprecated tools stay as history.") + '</p><p class="mt16"><a class="btn btn-secondary" href="#/tools/' + id + '">Back to tool</a></p></div>');
-    }
-    var body = '<div class="page-head"><div><h1 class="page-title">Edit ' + esc(edit.name) + '</h1><p class="page-sub">Saving a validated or staging tool returns it to draft and withdraws an open review.</p></div></div>';
-    body += '<div class="stack">'
-      + '<div class="field"><span class="field-label">Tool ID</span><input class="control" readonly value="' + esc(edit.id) + '"><span class="fine">The id is the contract servers already reference.</span></div>'
-      + textField("tool.name", "Display name", edit.name)
-      + textField("tool.description", "Description the AI reads", edit.description, { area: true, hint: charHint(edit.description) })
-      + selectField("tool.module", "Module", edit.module, S.MODULES)
-      + selectField("tool.owner", "Owner", edit.owner, S.OWNERS)
-      + selectField("tool.safety", "Safety hint", edit.safety, [{ value: "read", label: "Read" }, { value: "write", label: "Write" }, { value: "delete", label: "Delete" }])
-      + "</div>";
-    body += '<div class="block"><h2 class="section-title">Inputs</h2>' + inputEditor(edit.inputs, "edit", edit.id) + "</div>";
-    var matrix = matrixTable(edit.matrix, null, "edit", edit.id);
-    body += '<div class="block stack"><div class="field"><span class="field-label">Visibility</span>'
-      + '<button type="button" class="choice' + (edit.access === "internal" ? " is-selected" : "") + '" data-action="access-set" data-scope="edit" data-value="internal"><span class="dot"></span><span class="choice-body"><span class="choice-title">Internal</span><span class="fine">Freshworks AI agents only.</span></span></button>'
-      + '<button type="button" class="choice' + (edit.access === "both" ? " is-selected" : "") + '" data-action="access-set" data-scope="edit" data-value="both"><span class="dot"></span><span class="choice-body"><span class="choice-title">Internal + external</span><span class="fine">Also available on public servers.</span></span></button></div>'
-      + '<div class="field"><span class="field-label">Role ceiling</span>' + matrix.html + "</div>"
-      + '<div class="field"><span class="field-label">Availability</span>' + plansEditor(edit.plans, "edit", edit.id, null) + "</div></div>";
-    var issues = opProblems(edit);
-    return page(crumbs, body, footerBar(issues[0] ? esc(issues[0]) : "Draft edits stay on this tool", linkBtn("#/tools/" + id, "Cancel") + (issues.length ? disabledPrimary("Save") : '<button type="button" class="btn btn-primary" data-action="save-edit">Save</button>')));
-  }
-
-  function viewRequest(id, type) {
-    var record = type === "tool" ? toolById(id) : serverById(id);
-    var back = (type === "tool" ? "#/tools/" : "#/servers/") + id;
-    var crumbs = crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: type === "tool" ? "Tools" : "Virtual servers", href: type === "tool" ? "#/tools" : "#/servers" }, { label: record ? record.name : "Missing", href: record ? back : "" }, { label: "Request approval" }]);
-    if (!record) return notFound(crumbs);
-    if (record.status !== "staging") {
-      return page(crumbs, '<div class="page-head"><div><h1 class="page-title">Request production approval</h1><p class="page-sub">Promote this to staging before you ask a reviewer to sign off.</p></div></div>', footerBar("", linkBtn(back, "Back")));
-    }
-    var pending = pendingFor(type, id);
-    if (pending) {
-      return page(crumbs, '<div class="page-head"><div><h1 class="page-title">Request production approval</h1><p class="page-sub">A request is already with ' + esc(pending.reviewer) + ".</p></div></div>", footerBar("", linkBtn("#/reviews/" + pending.id, "View request", "primary")));
-    }
-    if (!ui.review || ui.review.targetId !== type + ":" + id) ui.review = { targetId: type + ":" + id, reviewer: "", note: "" };
-    var options = S.REVIEWERS.filter(function (reviewer) { return reviewer.name !== persona().name; });
-    if (!options.some(function (reviewer) { return reviewer.name === ui.review.reviewer; })) ui.review.reviewer = options[0].name;
-    var lead = esc(record.name) + " will be offered on " + esc(offeredPhrase(record.plans)) + ". Choose who should review it. Only a different person can sign off a customer-facing tool or server.";
-    var body = '<div class="page-head"><div><h1 class="page-title">Request production approval</h1><p class="page-sub">' + lead + "</p></div></div>";
-    body += '<div class="stack">' + selectField("rev.reviewer", "Reviewer", ui.review.reviewer, options.map(function (reviewer) {
-      return { value: reviewer.name, label: reviewer.name + " · " + reviewer.team };
-    }), "Only approved reviewers can sign off customer-facing tools.")
-      + textField("rev.note", "Note for the reviewer (optional)", ui.review.note, { area: true, placeholder: "Tested in staging with 40 sample tickets. Results look accurate." })
-      + "</div>";
-    return page(crumbs, body, footerBar("The maker cannot approve their own request", linkBtn(back, "Cancel") + '<button type="button" class="btn btn-primary" data-action="send-review" data-type="' + type + '" data-id="' + esc(id) + '">Send request</button>'));
-  }
-
-  function viewWider(id, params) {
-    var tool = toolById(id);
-    var crumbs = crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Tools", href: "#/tools" }, { label: tool ? tool.name : "Tool", href: tool ? "#/tools/" + id : "#/tools" }, { label: "Request wider access" }]);
-    if (!tool) return notFound(crumbs);
-    var kind = params.kind === "audience" ? "audience" : "role";
-    var back = params["return"] || ("#/tools/" + id + "?tab=access");
-    ensureWider(tool, kind, back);
-    var body = '<div class="page-head"><div><h1 class="page-title">Request wider access</h1><p class="page-sub">The tool ceiling is the maximum a server can grant. Raising it is a separate approval, so a server can never quietly widen a tool.</p></div></div>';
-    body += '<div class="stack"><p class="prose"><span class="strong">' + esc(tool.name) + "</span> currently allows " + esc(describeMatrix(tool.matrix)) + ". Visibility is " + esc(accessLabel(tool.access)) + ".</p>";
-    if (kind === "audience") {
-      body += tool.access === "both"
-        ? '<p class="prose">This tool is already allowed on public servers.</p>'
-        : textField("wide.note", "Note for the owner", ui.wider.note, { area: true, placeholder: "The employee portal needs this tool for customer AI clients." });
-    } else {
-      var locked = lockedCells(tool.matrix);
-      if (!locked.length) body += "<p class=\"prose\">Every role already has Read, Write, and Delete. There is nothing to widen.</p>";
-      else {
-        body += selectField("wide.cell", "Permission to add", ui.wider.cell, locked.map(function (cell) {
-          return { value: cell.perm + "|" + cell.role, label: S.PERM_LABEL[cell.perm] + " for " + S.ROLE_LABEL[cell.role] };
-        }));
-        body += textField("wide.note", "Note for the owner", ui.wider.note, { area: true, placeholder: "Requesters need to update their own ticket from the employee portal." });
-      }
+      body += '<table class="dt"><colgroup><col style="width:26%"><col style="width:11%"><col style="width:13%"><col style="width:13%"><col style="width:12%"><col style="width:10%"><col style="width:15%"></colgroup><thead><tr>' +
+        ["Tool", "Module", "Access", "Owner", "Status", "Used in", "Last updated"].map(sortHead).join("") + "</tr></thead><tbody>" +
+        shown.map(function (t) {
+          return '<tr data-href="#/tools?tool=' + t.id + '"' + (params.tool === t.id ? ' class="is-selected"' : "") + '><td><a href="#/tools?tool=' + t.id + '" class="cell-title">' + esc(t.name) + '</a><div class="cell-sub">' + esc(t.id) + "</div></td><td>" + esc(t.module) + "</td><td>" + esc(ACCESS[t.access]) +
+            "</td><td>" + esc(t.owner) + "</td><td>" + statusTag(t.status) + "</td><td>" + esc(usedLabel(t.id)) + "</td><td>" + esc(t.updated) + "</td></tr>";
+        }).join("") + "</tbody></table>" + pager(ui.page, pages);
     }
     body += "</div>";
-    var canSend = kind === "audience" ? tool.access !== "both" : lockedCells(tool.matrix).length > 0;
-    return page(crumbs, body, footerBar("A reviewer other than you has to approve the new ceiling", '<a class="btn btn-secondary" href="' + esc(back) + '">Back</a>' + (canSend ? '<button type="button" class="btn btn-primary" data-action="send-wider" data-id="' + esc(id) + '">Send request</button>' : "")));
-  }
-
-  function ensureWider(tool, kind, ret) {
-    ui.widerReturn = ret;
-    if (!ui.wider || ui.wider.toolId !== tool.id || ui.wider.kind !== kind) {
-      var locked = lockedCells(tool.matrix);
-      ui.wider = { toolId: tool.id, kind: kind, cell: locked[0] ? locked[0].perm + "|" + locked[0].role : "", note: "" };
+    var rail = "";
+    if (params.tool) {
+      var tool = toolById(params.tool);
+      if (tool) rail = toolRail(tool, params);
     }
+    return { crumbs: [{ label: "MCP Self-serve Studio" }], body: body, rail: rail };
   }
 
-  function viewServers() {
-    var servers = [
-      ["fs-itsm", "Freshservice ITSM for customers", "mcp.freshworks.com/v/fs-itsm", "Public", "18 tools", "ITSM Platform", "published", "1,240 calls", "3 days ago"],
-      ["copilot-insights", "Freddy Copilot Insights", "mcp.freshworks.com/v/copilot-insights", "Internal", "9 tools", "Freddy AI", "published", "6,410 calls", "1 week ago"],
-      ["requester-self-service", "Requester self-service", "mcp.freshworks.com/v/requester-self-service", "Public", "5 tools", "ITSM Platform", "published", "310 calls", "2 weeks ago"],
-      ["asset-impact", "Asset impact analyst", "mcp.freshworks.com/v/asset-impact", "Public", "6 tools", "ITAM", "waiting", "Not live", "Yesterday"],
-      ["change-advisor", "Change advisor", "mcp.freshworks.com/v/change-advisor", "Internal", "4 tools", "ITOM", "published", "95 calls", "1 month ago"],
-      ["ticket-resolver", "Ticket resolver", "mcp.freshworks.com/v/ticket-resolver", "Public", "4 tools", "ITSM Platform", "draft", "Not live", "Today"]
-    ];
-    var q = (ui.filters.servers.q || "").trim().toLowerCase();
-    var shown = servers.filter(function (row) { return !q || (row[1] + " " + row[2] + " " + row[5]).toLowerCase().indexOf(q) !== -1; });
-    var body = studioHead("servers");
-    body += kpiRow([
-      ["Servers", "6", "All servers in the studio"],
-      ["Published", "4", "67% of 6 servers"],
-      ["Internal", "2", "33% of 6 servers"],
-      ["Public", "4", "67% of 6 servers"]
-    ]);
-    body += '<div class="table-card"><div class="table-toolbar"><label class="table-search"><img src="icons/ui-search.svg" alt=""><input id="m-flt-servers-q" data-model="flt.servers.q" placeholder="Search by server name, endpoint or owner" value="' + esc(ui.filters.servers.q) + '"></label><div class="table-actions"><button type="button" class="btn btn-secondary">Filter <img src="icons/ui-chevron-down.svg" alt=""></button><a class="btn btn-primary" href="#/servers/new/details?fresh=1"><img src="icons/ui-circle-plus.svg" alt="">New virtual MCP server</a></div></div>';
-    body += '<table class="table"><thead><tr>' + ["Server", "Audience", "Tools", "Owner", "Status", "Usage today", "Last updated"].map(sortHead).join("") + "</tr></thead><tbody>";
-    body += shown.map(function (row) {
-      var href = serverById(row[0]) ? "#/servers/" + row[0] : "#/servers/ticket-resolver";
-      return '<tr data-href="' + href + '"><td><a class="rowlink" href="' + href + '"><div class="cell-title">' + esc(row[1]) + '</div><div class="cell-sub">' + esc(row[2]) + "</div></a></td><td>" + esc(row[3]) + "</td><td>" + esc(row[4]) + "</td><td>" + esc(row[5]) + "</td><td>" + statusTag(row[6]) + "</td><td>" + esc(row[7]) + "</td><td>" + esc(row[8]) + "</td></tr>";
-    }).join("");
-    body += "</tbody></table>" + pagerBar() + "</div>";
-    return page(crumbHtml([{ label: "MCP Self-serve Studio" }]), body);
-  }
-
-  function viewServersLegacy() {
-    var f = ui.filters.servers;
-    var q = f.q.trim().toLowerCase();
-    var rows = state.servers.filter(function (server) {
-      if (f.status !== "all" && server.status !== f.status) return false;
-      if (f.audience !== "all" && server.audience !== f.audience) return false;
-      if (!q) return true;
-      return (server.name + " " + server.endpoint + " " + server.owner).toLowerCase().indexOf(q) !== -1;
+  /* ---------- Tool details rail (view) ---------- */
+  function lifecycle(t) {
+    var order = ["draft", "validated", "staging", "production"];
+    var idx = order.indexOf(t.status);
+    var waiting = t.review && t.review.status === "pending";
+    var changes = t.review && t.review.status === "changes";
+    var steps = order.map(function (s, i) {
+      var done = i < idx || (t.status === "production");
+      var current = i === idx && t.status !== "production";
+      if (s === "production" && (waiting || changes)) current = true;
+      var when = (t.history && t.history[s]) || "";
+      if (s === "production" && waiting) when = "Waiting";
+      if (s === "production" && changes) when = "Changes requested";
+      return '<div class="life-step' + (done ? " is-done" : current ? " is-current" : "") + '"><span class="life-dot">' + (done ? ico("Check") : "") + '</span><span class="life-label">' + STATUS[s][0] + "</span>" + (when ? '<span class="life-when">' + esc(when) + "</span>" : "") + "</div>";
     });
-    var info = slicePage(rows, f.page);
-    f.page = info.page;
-    var stats = {
-      total: state.servers.length,
-      prod: state.servers.filter(function (s) { return s.status === "production"; }).length,
-      internal: state.servers.filter(function (s) { return s.audience === "internal"; }).length,
-      pub: state.servers.filter(function (s) { return s.audience === "public"; }).length
+    return '<div class="rail-section"><h3 class="section-title">Lifecycle</h3><div class="life">' + steps.join("") + "</div></div>";
+  }
+  function versionLine(t) {
+    if (t.status === "draft" && t.history && t.history.draft === "Just now") return t.version + " · created just now";
+    if (t.status === "staging") return t.version + " · in staging since " + String((t.history && t.history.staging) || "today").toLowerCase();
+    if (t.status === "production" && t.justApproved) return t.version + " · in production since today";
+    return t.version + " · updated " + String(t.updated).toLowerCase();
+  }
+  function toolFacts(t) {
+    return '<div class="facts">' +
+      [["Tool ID", t.id], ["Source", t.method + " " + t.path], ["Module", t.module], ["Hint for the LLM", HINT[t.safety][0]], ["Owner", t.owner], ["Version", versionLine(t)]].map(function (f) {
+        return '<div class="fact"><span class="fact-k">' + f[0] + '</span><span class="fact-v">' + esc(f[1]) + "</span></div>";
+      }).join("") + "</div>";
+  }
+  function checksSection(t) {
+    var r = readiness(t);
+    var run = t.status !== "draft";
+    var label = !run && r.ok ? tag("Not run yet", "grey") : r.ok ? tag(r.passed + " of 4 passed", "green") : tag(r.passed + " of 4 passed", "orange");
+    return '<div class="rail-section"><div class="row-between"><h3 class="section-title">Readiness checks</h3>' + label + '</div><ul class="checks">' + r.checks.map(function (c) {
+      if (!run && c.pass) return '<li class="is-pending">' + esc(c.label) + "</li>";
+      return '<li class="' + (c.pass ? "" : "is-fail") + '">' + ico(c.pass ? "tick" : "Warning") + "<span>" + esc(c.label) + "</span></li>";
+    }).join("") + "</ul></div>";
+  }
+  function toolMessage(t) {
+    var rv = t.review;
+    if (t.status === "deprecated") return inline("warning", "This tool is deprecated. It stays in the registry for history and can't be added to servers.");
+    if (t.justApproved) return inline("success", "Approved by " + esc(t.justApproved) + " today. The tool is in Production; changes reach the gateway in about 2 minutes.");
+    if (rv && rv.status === "pending") {
+      if (me() === rv.reviewer) return inline("info", esc(rv.maker) + " asked to move this tool to Production. You are the reviewer: someone other than the maker must approve. Changes reach the gateway in about 2 minutes after approval." + (rv.note ? "<br>Note: “" + esc(rv.note) + "”" : ""));
+      return inline("info", "Waiting on " + esc(rv.reviewer) + " (" + esc(rv.team) + ") to approve production. Requested " + esc(rv.when) + ". You'll be notified when they respond.");
+    }
+    if (rv && rv.status === "changes") return inline("warning", esc(rv.reviewer) + " asked for changes: “" + esc(rv.reason) + "” Edit the tool, then send it for approval again.");
+    if (t.status === "draft") {
+      var r = readiness(t);
+      if (!r.ok) return inline("warning", "Fix " + plural(4 - r.passed, "readiness check", "readiness checks") + " before you run validation. Use Edit tool to add what's missing.");
+      return inline("info", "Drafts can't be added to servers yet. Run validation to check this tool.");
+    }
+    if (t.status === "validated") return inline("success", "All checks passed. Promote it to staging to test it.");
+    if (t.status === "staging") return inline("info", t.access === "internal" ? "In staging. Internal tools go to production once you've tested them." : "In staging. Tools available to customers need a reviewer's approval before they go live.");
+    return "";
+  }
+  function inputsTable(inputs, editHref) {
+    var editable = !!editHref;
+    if (!inputs.length) return '<p class="empty-inline">This tool takes no inputs.</p>';
+    return '<div class="table-card"><table class="dt is-compact"><colgroup><col style="width:34%"><col style="width:18%"><col><col style="width:' + (editable ? "48px" : "0") + '"></colgroup><thead><tr><th>Input</th><th>Required</th><th>Description</th>' + (editable ? '<th><span class="sr-only">Edit</span></th>' : "<th></th>") + "</tr></thead><tbody>" +
+      inputs.map(function (i, n) {
+        return '<tr class="is-static"><td><div class="cell-title">' + esc(i.name || "Untitled") + '</div><div class="cell-sub">' + esc(i.type) + " · " + esc(IN_LABEL[i.in] || i.in) + "</div></td><td>" + (i.required ? tag("Required", "blue") : tag("Optional", "grey")) + '</td><td class="' + ((i.description || "").trim() ? "" : "muted") + '">' + esc((i.description || "").trim() || "No description yet") + "</td><td>" +
+          (editable ? '<a class="icon-btn" href="' + editHref(n) + '" aria-label="Edit ' + esc(i.name || "input") + '">' + ico("Edit") + "</a>" : "") + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+  function availabilityView(t) {
+    if (t.access === "internal") return '<div class="rail-section"><div class="facts"><div class="fact"><span class="fact-k">Who can use it</span><span class="fact-v">Internal</span></div></div><p class="caption">Internal tools are only usable in internal servers, so no product or plan settings are needed.</p></div>';
+    return '<div class="rail-section"><div class="facts"><div class="fact"><span class="fact-k">Who can use it</span><span class="fact-v">' + esc(ACCESS[t.access]) + '</span></div><div class="fact"><span class="fact-k">Servers</span><span class="fact-v">' + (t.access === "external" ? "Public servers" : "Internal and public servers") + "</span></div></div>" +
+      '<div class="stack-8"><span class="fact-k">Products</span><div class="tags">' + (t.products.length ? t.products.map(function (p) { return tag(productName(p), "blue"); }).join("") : '<span class="muted">None picked</span>') + "</div></div>" +
+      '<div class="stack-8"><span class="fact-k">Plans</span><div class="tags">' + (t.plans.length ? t.plans.map(function (p) { return tag(planName(p), "blue"); }).join("") : '<span class="muted">None picked</span>') + "</div></div></div>";
+  }
+  function usedInView(id) {
+    var list = serversUsing(id);
+    if (!list.length) return '<p class="empty-inline">Not used in any server yet.</p>';
+    return '<div class="rows">' + list.map(function (s) {
+      return '<a class="row" href="#/servers?server=' + s.id + '"><span class="row-main"><span class="strong">' + esc(s.name) + '</span><span class="mono-sub">' + esc(endpointOf(s)) + "</span></span>" + serverStatusTag(s.status) + "</a>";
+    }).join("") + "</div>";
+  }
+  function toolTags(t) { return statusTag(t.status) + hintTag(t.safety) + tag(ACCESS[t.access], "grey"); }
+
+  function toolRail(t, params) {
+    var mode = params.mode || "view";
+    if (mode === "edit") return editRail(toolEditCtx(t), params);
+    if (mode === "request") return requestRail(t);
+    if (mode === "reject") return rejectRail(t);
+    var tab = params.tab || "overview";
+    var base = "#/tools?tool=" + t.id;
+    var body = railHead(t.name, t.id + " · " + t.method + " " + t.path, toolTags(t));
+    body += tabs([{ id: "overview", label: "Overview", href: base }, { id: "inputs", label: "Inputs", href: base + "&tab=inputs" }, { id: "availability", label: "Availability", href: base + "&tab=availability" }, { id: "used", label: "Used in", href: base + "&tab=used" }], tab);
+    if (tab === "inputs") body += inputsTable(t.inputs, false);
+    else if (tab === "availability") body += availabilityView(t);
+    else if (tab === "used") body += usedInView(t.id);
+    else {
+      var showLife = t.status !== "production" && t.status !== "deprecated" || t.justApproved;
+      if (showLife) body += lifecycle(t);
+      body += toolMessage(t) + toolFacts(t);
+      body += '<div class="rail-section"><h3 class="section-title">Description AI clients see</h3>' + ((t.description || "").trim() ? '<div class="text-box">' + esc(t.description) + "</div>" : '<div class="text-box muted">Not set yet. Add a description the AI reads before you run validation.</div>') + "</div>";
+      body += checksSection(t);
+    }
+    return railShell({ body: body, footer: toolRailActions(t) });
+  }
+  function toolRailActions(t) {
+    var rv = t.review;
+    var edit = btn("Edit tool", { href: "#/tools?tool=" + t.id + "&mode=edit" });
+    if (t.status === "deprecated") return btn("Close", { act: "rail-close" });
+    if (rv && rv.status === "pending") {
+      if (me() === rv.reviewer) return btn("Ask for changes", { href: "#/tools?tool=" + t.id + "&mode=reject" }) + btn("Approve", { kind: "primary", act: "approve-tool", data: ' data-id="' + t.id + '"' });
+      return btn("Withdraw request", { act: "withdraw-tool", data: ' data-id="' + t.id + '"' }) + btn("Promote to production", { kind: "primary", disabled: true });
+    }
+    if (rv && rv.status === "changes") return edit + btn("Resubmit for approval", { kind: "primary", href: "#/tools?tool=" + t.id + "&mode=request" });
+    if (t.status === "draft") return edit + btn("Run validation", { kind: "primary", act: "validate-tool", data: ' data-id="' + t.id + '"', disabled: !readiness(t).ok });
+    if (t.status === "validated") return edit + btn("Promote to staging", { kind: "primary", act: "promote-tool", data: ' data-id="' + t.id + '"' });
+    if (t.status === "staging") return edit + (t.access === "internal" ? btn("Promote to production", { kind: "primary", act: "promote-internal", data: ' data-id="' + t.id + '"' }) : btn("Request approval", { kind: "primary", href: "#/tools?tool=" + t.id + "&mode=request" }));
+    return edit + btn("Add to a server", { kind: "primary", href: "#/servers/new/details?fresh=1&tool=" + t.id });
+  }
+
+  /* ---------- Request production approval (U5.3) and reviewer feedback ---------- */
+  function requestRail(t) {
+    var options = S.REVIEWERS.filter(function (r) { return r.name !== me(); });
+    if (!ui.request || ui.request.id !== t.id) ui.request = { id: t.id, reviewer: options[0].name, note: "" };
+    var where = t.products.length ? listPhrase(t.products.map(productName)) : "the products you pick";
+    var body = '<div class="rail-head"><h2 class="rail-title" id="rail-title">Request Production approval</h2><p class="rail-meta">' + esc(t.name) + " will be available to customers on " + esc(where) + ". Choose who should review it.</p></div>";
+    body += '<div class="form">' + field("Reviewer", select("request.reviewer", ui.request.reviewer, options.map(function (r) { return { value: r.name, label: r.name + " · " + r.team }; })), "Only approved reviewers can sign off customer-facing tools.") +
+      field("Note for the reviewer (optional)", textarea("request.note", ui.request.note, { placeholder: "Tested in staging with 40 sample tickets. Results look accurate." })) + "</div>";
+    return railShell({ body: body, footer: btn("Cancel", { href: "#/tools?tool=" + t.id }) + btn("Send request", { kind: "primary", act: "send-request", data: ' data-id="' + t.id + '"' }) });
+  }
+  function rejectRail(t) {
+    if (!ui.reject || ui.reject.id !== t.id) ui.reject = { id: t.id, reason: "" };
+    var body = railHead("Ask for changes", t.name + " · requested by " + (t.review ? t.review.maker : ""), "");
+    body += '<div class="form">' + field("What should change?", textarea("reject.reason", ui.reject.reason, { rows: 4, placeholder: "Say in the description that it only returns tickets the agent can already see." }), "The maker sees this on the tool and can resubmit after editing.") + "</div>";
+    return railShell({ body: body, footer: btn("Cancel", { href: "#/tools?tool=" + t.id }) + btn("Send back", { kind: "primary", act: "send-back", data: ' data-id="' + t.id + '"', disabled: ui.reject.reason.trim().length < 3 }) });
+  }
+
+  /* =====================================================================
+     Edit rail (U3.4 edit details, U3.5 edit input, U4.4 access blocked)
+     Used for registry tools and for tools inside the Create tool wizard.
+     ===================================================================== */
+  function toolEditCtx(t) {
+    return {
+      key: "tool:" + t.id, source: t, base: "#/tools?tool=" + t.id + "&mode=edit", cancel: "#/tools?tool=" + t.id, idLocked: true,
+      usedIn: serversUsing(t.id), save: function (d) { saveToolEdit(t.id, d); }
     };
-    function mini(model, value, options) {
-      return '<select class="control control-auto" data-model="' + model + '">' + options.map(function (pair) {
-        return '<option value="' + esc(pair[0]) + '"' + (value === pair[0] ? " selected" : "") + ">" + esc(pair[1]) + "</option>";
-      }).join("") + "</select>";
-    }
-    var body = '<div class="page-head"><div><h1 class="page-title">Virtual MCP servers</h1><p class="page-sub">Bundle registry tools into one endpoint for a use case, an audience, and a set of roles.</p></div><div class="head-actions"><a class="btn btn-primary" href="#/servers/new/details?fresh=1">' + icon("plus") + " Add server</a></div></div>";
-    body += '<div class="stats"><div><div class="stat-value">' + stats.total + '</div><div class="stat-label">Total servers</div></div><div><div class="stat-value">' + stats.prod + '</div><div class="stat-label">In production</div></div><div><div class="stat-value">' + stats.internal + '</div><div class="stat-label">Internal</div></div><div><div class="stat-value">' + stats.pub + '</div><div class="stat-label">Public</div></div></div>';
-    body += '<div class="toolbar"><label class="search">' + icon("search") + '<input class="control" id="m-flt-servers-q" data-model="flt.servers.q" placeholder="Name, endpoint, or owner" value="' + esc(f.q) + '"></label>'
-      + mini("flt.servers.status", f.status, [["all", "Status"], ["draft", "Draft"], ["validated", "Validated"], ["staging", "Staging"], ["production", "Production"]])
-      + mini("flt.servers.audience", f.audience, [["all", "Audience"], ["internal", "Internal"], ["public", "Public"]])
-      + '<span class="spacer">' + (info.total ? "Showing " + (info.start + 1) + "–" + (info.start + info.items.length) + " of " + info.total : "No matches") + "</span></div>";
-    if (!info.total) body += '<div class="empty"><strong>No servers match these filters.</strong></div>';
-    else {
-      body += '<table class="table"><thead><tr><th>Server</th><th>Audience</th><th>Tools</th><th>Availability</th><th>Owner</th><th>Status</th><th>Updated</th></tr></thead><tbody>'
-        + info.items.map(function (server) {
-          var pending = pendingFor("server", server.id);
-          return '<tr data-href="#/servers/' + server.id + '"><td><a class="rowlink" href="#/servers/' + server.id + '"><div class="name">' + esc(server.name) + '</div><div class="sub">' + esc(server.endpoint) + "</div></a></td><td>" + esc(audienceLabel(server.audience)) + "</td><td>" + server.toolIds.length + "</td><td>" + esc(offeredPhrase(server.plans)) + "</td><td>" + esc(server.owner) + "</td><td>" + badge(statusLabel(server.status), server.status) + (pending ? '<div class="fine mt8">In review</div>' : "") + "</td><td>" + esc(server.updated) + "</td></tr>";
-        }).join("") + "</tbody></table>" + pager("servers", info);
-    }
-    return page(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Virtual servers" }]), body);
   }
-
-  function viewServer(id, tab, params) {
-    var server = serverById(id);
-    if (!server) return notFound(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Virtual servers", href: "#/servers" }, { label: "Not found" }]));
-    var pending = pendingFor("server", server.id);
-    var actions = [];
-    if (server.status !== "production") actions.push(linkBtn("#/servers/" + server.id + "/edit/details?fresh=1", "Edit"));
-    if (server.status === "draft") actions.push(serverProblems(server).length ? disabledPrimary("Validate") : '<button type="button" class="btn btn-primary" data-action="validate" data-type="server" data-id="' + server.id + '">Validate</button>');
-    if (server.status === "validated") actions.push('<button type="button" class="btn btn-primary" data-action="promote" data-type="server" data-id="' + server.id + '">Promote to staging</button>');
-    if (server.status === "staging" && !pending) actions.push(linkBtn("#/servers/" + server.id + "/request-approval", "Request production approval", "primary"));
-    if (pending) actions.push(linkBtn("#/reviews/" + pending.id, "View request", "primary"));
-    var body = banners(server, "server");
-    if (params.just === "1") body += '<div class="banner banner-success"><p>Approved and now live. AI clients connect to the endpoint below.</p></div>';
-    body += '<div class="kicker">' + badge(statusLabel(server.status), server.status) + badge(audienceLabel(server.audience), "neutral") + (server.status === "production" ? badge("Live", "production") : "") + "</div>";
-    body += '<div class="page-head"><div><h1 class="page-title">' + esc(server.name) + '</h1><div class="pathline"><span class="mono">' + esc(server.endpoint) + '</span><button type="button" class="btn btn-ghost" data-action="copy" data-value="' + esc(server.endpoint) + '">' + icon("copy") + " Copy</button></div></div><div class=\"head-actions\">" + actions.join("") + "</div></div>";
-    body += '<p class="prose mb32">' + esc(server.description) + "</p>";
-    body += lifecycle(server, pending);
-    var item = params.item || server.toolIds[0] || "";
-    function href(nextTab) {
-      var qs = [];
-      if (nextTab !== "overview") qs.push("tab=" + nextTab);
-      if ((nextTab === "tools" || nextTab === "access") && item) qs.push("item=" + encodeURIComponent(item));
-      return "#/servers/" + server.id + (qs.length ? "?" + qs.join("&") : "");
-    }
-    body += tabs([
-      { id: "overview", label: "Overview", href: href("overview") },
-      { id: "tools", label: "Tools", href: href("tools") },
-      { id: "access", label: "Access", href: href("access") },
-      { id: "availability", label: "Availability", href: href("availability") }
-    ], tab);
-    if (tab === "tools" || tab === "access") {
-      if (!server.toolIds.length) body += '<div class="empty"><strong>No tools on this server.</strong></div>';
-      else {
-        if (server.toolIds.indexOf(item) === -1) item = server.toolIds[0];
-        var tool = toolById(item);
-        var list = '<div class="split-list"><div class="split-head"><h2>Tools (' + server.toolIds.length + ")</h2></div>" + server.toolIds.map(function (toolId) {
-          var entry = toolById(toolId);
-          if (!entry) return "";
-          var grant = server.grants[toolId] || entry.matrix;
-          var meta = '<span class="method method-' + esc(entry.method) + '">' + esc(entry.method) + '</span><span class="pick-path">' + esc(entry.path) + "</span>";
-          if (isNarrowed(grant, entry.matrix)) meta += '</span><span class="pick-meta">Narrowed';
-          return '<a class="pick-item' + (toolId === item ? " is-selected" : "") + '" href="#/servers/' + server.id + "?tab=" + tab + "&item=" + encodeURIComponent(toolId) + '"><span class="pick-body"><span class="pick-title">' + esc(entry.name) + '</span><span class="pick-meta">' + meta + "</span></span>" + icon("chevron") + "</a>";
-        }).join("") + "</div>";
-        var detail = '<div class="split-detail">';
-        if (tool) {
-          var grantNow = server.grants[tool.id] || tool.matrix;
-          detail += "<h2 class=\"section-title\">" + esc(tool.name) + "</h2><p class=\"pathline\"><span class=\"method method-" + esc(tool.method) + "\">" + esc(tool.method) + "</span><span class=\"mono\">" + esc(tool.path) + "</span></p>";
-          if (tab === "tools") {
-            detail += '<p class="prose mt16">' + esc(tool.description) + "</p>";
-            detail += '<div class="cluster mt16">' + badge(safetyLabel(tool.safety), tool.safety) + badge(accessLabel(tool.access), "neutral") + "</div>";
-            detail += '<p class="mt16"><a class="btn btn-secondary" href="#/tools/' + tool.id + '">Open tool</a></p>';
-          } else {
-            var matrix = matrixTable(grantNow, tool.matrix, "readonly", tool.id);
-            detail += '<p class="prose mt16">Grant for this server. ' + (isNarrowed(grantNow, tool.matrix) ? "Narrowed from the tool ceiling." : "Same as the tool ceiling.") + "</p>";
-            detail += '<p class="fine mt8">Ceiling: ' + esc(describeMatrix(tool.matrix)) + "</p>";
-            detail += '<div class="mt16">' + matrix.html + "</div>";
-          }
-        }
-        detail += "</div>";
-        body += '<div class="split">' + list + detail + "</div>";
-      }
+  function editRail(ctx, params) {
+    if (!ui.draft || ui.draft.key !== ctx.key) ui.draft = { key: ctx.key, data: clone(ctx.source) };
+    var d = ui.draft.data;
+    var tab = params.etab || "details";
+    var base = ctx.base;
+    var body = railHead(d.name || "Untitled tool", d.id + " · " + d.method + " " + d.path, ctx.wizard ? hintTag(d.safety) + (readiness(d).ok ? tag("Ready", "green") : tag("Needs a fix", "orange")) : toolTags(d));
+    var tabList = [{ id: "details", label: "Details", href: base }, { id: "inputs", label: "Inputs (" + d.inputs.length + ")", href: base + "&etab=inputs" }];
+    if (!ctx.wizard) tabList.push({ id: "availability", label: "Availability", href: base + "&etab=availability" }, { id: "used", label: "Used in", href: base + "&etab=used" });
+    body += tabs(tabList, tab);
+    var errors = editErrors(d, ctx);
+    var footer;
+    if (tab === "inputs" && params.input != null) return inputRail(ctx, d, Number(params.input), body);
+    if (tab === "inputs") {
+      body += '<div class="row-between"><p class="caption">' + (d.manual ? "You entered this endpoint manually, so only the inputs in its path were found." : "Inputs the AI client sends when it calls this tool.") + "</p>" + btn("Add input", { icon: "circleplus", href: base + "&etab=inputs&input=" + d.inputs.length }) + "</div>" + inputsTable(d.inputs, function (n) { return base + "&etab=inputs&input=" + n; });
     } else if (tab === "availability") {
-      var derived = derivedAvailability(server.toolIds);
-      var lines = Object.keys(derived).map(function (product) {
-        var offered = (server.plans && server.plans[product]) || [];
-        var extra = derived[product].filter(function (plan) { return offered.indexOf(plan) === -1; });
-        return '<div class="plan-block"><div class="plan-name">' + esc(S.PRODUCTS[product].name) + '</div><p class="fine">Derived from tools: ' + esc(planPhrase(derived[product]) || "none") + "</p><p>Offered on this server: " + esc(planPhrase(offered) || "none") + "</p>" + (extra.length ? '<p class="fine">Narrowed off: ' + esc(planPhrase(extra)) + "</p>" : "") + "</div>";
-      }).join("");
-      body += '<div class="stack"><p class="prose">Availability is derived from the tools and is read-only here. A server can be narrower than that set. It cannot add a product or plan the tools do not share.</p>' + (lines || "<p>No tools yet.</p>") + "</div>";
+      body += accessEditor(d, ctx);
+    } else if (tab === "used") {
+      body += ctx.usedIn.length ? usedInView(d.id) : '<p class="empty-inline">Not used in any server yet.</p>';
     } else {
-      body += '<div class="facts"><div class="fact"><span class="k">Audience</span><span class="v">' + esc(audienceLabel(server.audience)) + '</span></div><div class="fact"><span class="k">Owner</span><span class="v">' + esc(server.owner) + '</span></div><div class="fact"><span class="k">Tools</span><span class="v">' + server.toolIds.length + '</span></div><div class="fact"><span class="k">Offered on</span><span class="v">' + esc(offeredPhrase(server.plans)) + "</span></div></div>";
-      if (server.approvedBy) body += '<p class="fine mt24">Approved by ' + esc(server.approvedBy) + " · " + esc(server.approvedOn) + "</p>";
-      var issues = server.status === "draft" ? serverProblems(server) : [];
-      if (issues.length) body += '<div class="block"><h2 class="section-title">Before validation</h2><ul class="checks">' + issues.map(function (issue) { return '<li><span class="mark-fail">!</span><span>' + esc(issue) + "</span></li>"; }).join("") + "</ul></div>";
+      var len = (d.description || "").trim().length;
+      body += '<div class="form"><div class="row-2">' +
+        field("Tool ID", input("draft.id", d.id, { locked: ctx.idLocked, error: errors.id }), ctx.idLocked ? "Servers already call this name, so it can't change." : "AI clients see this name. Use verbNoun camelCase.", errors.id) +
+        field("Display name", input("draft.name", d.name, { error: errors.name }), "Shown to people in the studio", errors.name) + "</div>" +
+        '<div class="row-2">' + field("Module", select("draft.module", d.module, S.MODULES)) + field("Owner", select("draft.owner", d.owner, S.OWNERS)) + "</div>" +
+        field("Description AI clients see", textarea("draft.description", d.description, { rows: 3, placeholder: "Say what it does, when to use it and what it returns." }), len + " characters. Say what it does, when to use it and what it returns.", len && len < 40 ? len + " characters. Use at least 40 so the AI knows when to call it." : "") +
+        '<div class="section"><h3 class="section-title">Hint for the LLM</h3><div class="choices" role="radiogroup" aria-label="Hint for the LLM">' +
+        choice(d.safety === "read", "draft-safety", "read", "hint-read", "Read", "Only reads data. Can run without asking.") +
+        choice(d.safety === "write", "draft-safety", "write", "hint-write", "Write", "Creates or changes data. May ask first.") +
+        choice(d.safety === "delete", "draft-safety", "delete", "hint-delete", "Delete", "Removes data. Always needs approval.") + "</div></div>" + preview(d) + "</div>";
     }
-    return page(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Virtual servers", href: "#/servers" }, { label: server.name }]), body);
+    var blocked = !!errors.access;
+    var invalid = Object.keys(errors).length > 0;
+    footer = btn("Cancel", { href: ctx.cancel }) + btn("Save changes", { kind: "primary", act: "save-draft", disabled: invalid || blocked });
+    return railShell({ body: body, footer: footer });
+  }
+  function editErrors(d, ctx) {
+    var e = {};
+    if (!ctx.idLocked) {
+      if (!/^[a-z]+[A-Z][A-Za-z0-9]*$/.test(d.id || "")) e.id = "Use verbNoun camelCase, like findSimilarTickets.";
+      else if (toolById(d.id) || (ctx.otherIds || []).indexOf(d.id) !== -1) e.id = "A tool with the ID " + d.id + " already exists. Pick another ID.";
+    }
+    if (!(d.name || "").trim()) e.name = "Add a display name.";
+    if (ctx.source && ctx.source.access !== "internal" && d.access === "internal" && ctx.usedIn.some(function (s) { return s.audience === "public"; })) e.access = true;
+    if (!ctx.wizard && d.access !== "internal" && (!d.products.length || !d.plans.length)) e.products = true;
+    return e;
+  }
+  function accessEditor(d, ctx) {
+    var html = '<div class="section"><h3 class="section-title">Who can use this tool?</h3><p class="caption">Currently: ' + esc(describeAccess(ctx.source)) + "</p></div>";
+    html += '<div class="choices" role="radiogroup" aria-label="Who can use this tool">' +
+      choice(d.access === "internal", "draft-access", "internal", "aud-internal", "Internal", "Freshworks AI agents only. Usable in internal servers.") +
+      choice(d.access === "external", "draft-access", "external", "aud-external", "External", "Customers only, through public servers.") +
+      choice(d.access === "both", "draft-access", "both", "aud-both", "Internal and external", "One tool definition for both.") + "</div>";
+    var pub = ctx.usedIn.filter(function (s) { return s.audience === "public"; })[0];
+    if (ctx.source && ctx.source.access !== "internal" && d.access === "internal" && pub) {
+      html += inline("error", "Can't change to Internal. This tool is used in " + esc(pub.name) + ", a public server. Remove it from that server first.", btn("Open " + pub.name, { kind: "link", href: "#/servers?server=" + pub.id }));
+    }
+    if (d.access !== "internal") html += productsPlans(d.products, d.plans, "draft");
+    return html;
+  }
+  function describeAccess(t) {
+    if (!t) return "";
+    if (t.access === "internal") return "internal only.";
+    var where = t.products && t.products.length ? " on " + listPhrase(t.products.map(productName)) : "";
+    return (t.access === "both" ? "internal and external" : "external") + where + ".";
+  }
+  function productsPlans(products, plans, scope) {
+    return '<div class="section"><h3 class="section-title">Products</h3><p class="caption">Customers see these tools only on the products you pick.</p><div class="check-grid">' +
+      S.PRODUCTS.map(function (p) { return checkbox('data-act="pick-product" data-scope="' + scope + '" data-value="' + p.id + '"', products.indexOf(p.id) !== -1, p.name); }).join("") + "</div></div>" +
+      '<div class="section"><h3 class="section-title">Plans</h3><div class="check-grid">' +
+      S.PLANS.map(function (p) { return checkbox('data-act="pick-plan" data-scope="' + scope + '" data-value="' + p.id + '"', plans.indexOf(p.id) !== -1, p.name); }).join("") + "</div></div>" +
+      (!products.length || !plans.length ? '<p class="field-help is-error">Pick at least one product and one plan.</p>' : "");
+  }
+  function inputRail(ctx, d, index, head) {
+    var isNew = index >= d.inputs.length;
+    if (!ui.inputDraft || ui.inputDraft.key !== ctx.key + ":" + index) ui.inputDraft = { key: ctx.key + ":" + index, data: isNew ? { name: "", type: "String", in: "body", required: false, description: "" } : clone(d.inputs[index]) };
+    var i = ui.inputDraft.data;
+    var body = head + '<a class="back-link" href="' + ctx.base + '&etab=inputs">' + ico("ArrowLeft") + "All inputs</a>";
+    body += '<div class="section"><h3 class="title-16">' + (isNew ? "Add input" : "Edit input") + '</h3><p class="caption">' + (i.in === "path" ? "From the spec: part of the endpoint path." : i.in === "query" ? "From the spec: sent as a query parameter." : "Sent in the request body.") + "</p></div>";
+    var nameErr = !(i.name || "").trim() ? "Add an input name." : "";
+    body += '<div class="form">' + field("Input name", input("input.name", i.name, { locked: i.in === "path" && !isNew, placeholder: "ticket_ids" }), "", nameErr && i.touched ? nameErr : "") +
+      field("Type", select("input.type", i.type, ["String", "Number", "Boolean", "Array"]), "What kind of value the AI sends") +
+      (isNew ? field("Sent as", select("input.in", i.in, [{ value: "body", label: "Body" }, { value: "query", label: "Query parameter" }])) : "") +
+      '<label class="toggle"><input type="checkbox" data-act="input-required"' + (i.required ? " checked" : "") + (i.in === "path" ? " disabled" : "") + '><span class="toggle-track"></span><span><span class="strong">Required</span><span class="check-sub">The AI must always send this value</span></span></label>' +
+      field("Description the AI reads", textarea("input.description", i.description, { rows: 3 }), "A clear description helps the AI send this only when it should.") + "</div>";
+    var foot = (isNew ? "" : (i.in !== "path" ? btn("Remove input", { act: "remove-input", data: ' data-index="' + index + '"' }) : "")) + btn("Cancel", { href: ctx.base + "&etab=inputs" }) + btn(isNew ? "Add input" : "Save input", { kind: "primary", act: "save-input", data: ' data-index="' + index + '"', disabled: !!nameErr });
+    return railShell({ body: body, footer: foot });
   }
 
-  function viewServerWizard(step, editId) {
-    var sw = ensureServerWizard(editId ? "edit" : "create", editId);
-    var crumbs = crumbHtml([
-      { label: "MCP Studio", href: "#/tools" },
-      { label: "Virtual servers", href: "#/servers" },
-      editId ? { label: (serverById(editId) || {}).name || "Server", href: "#/servers/" + editId } : null,
-      { label: editId ? "Edit server" : "Create server" }
-    ].filter(Boolean));
-    if (!sw) return notFound(crumbs);
-    if (editId) {
-      var live = serverById(editId);
-      if (live && live.status === "production") {
-        return page(crumbs, '<div class="empty"><strong>This server is live.</strong><p>The published endpoint, tools, and grants stay as approved. Create a new server to offer a different contract.</p><p class="mt16"><a class="btn btn-secondary" href="#/servers/' + editId + '">Back to server</a></p></div>');
-      }
-    }
-    syncServerPlans(sw);
-    var base = editId ? "#/servers/" + editId + "/edit/" : "#/servers/new/";
-    var steps = [{ id: "details", label: "Details" }, { id: "tools", label: "Tools" }, { id: "access", label: "Access" }];
-    var head = '<div><h1 class="page-title">' + (editId ? "Edit MCP server" : "Create new MCP server") + '</h1><p class="page-sub">Bundle registry tools into one endpoint for a use case, audience and set of roles.</p></div>';
-    head += stepper(steps, step, function (id) { return base + id; });
-    if (step === "details") {
-      var detailsOk = (sw.name || "").trim().length >= 3 && (sw.description || "").trim().length >= 20;
-      var nameTaken = (sw.name || "").trim().toLowerCase() === "freshservice itsm for customers";
-      var body = head + '<div class="form-row">'
-        + textField("sw.name", "Server name", sw.name, { help: nameTaken ? "" : "Shown to people. Keep it short and specific." })
-        + '<div class="field"><span class="field-label">Endpoint</span><input class="control" readonly value="' + esc(endpointFor(sw)) + '"><span class="fine">Generated from the name. AI clients connect here.</span></div></div>'
-        + (nameTaken ? '<p class="fine" style="color:#cd2629">A server with this name already exists. Try something more specific, like "ITSM ticket resolver".</p>' : "")
-        + textField("sw.description", "Description", sw.description, { area: true })
-        + selectField("sw.owner", "Owner", sw.owner, S.OWNERS)
-        + '<div class="field"><span class="field-label" style="font-size:14px;font-weight:600;color:#12334c">Who will connect to this server?</span><span class="fine">This decides which tools you can add in the next step.</span><div class="choices">'
-        + '<button type="button" class="choice' + (sw.audience === "internal" ? " is-selected" : "") + '" data-action="audience" data-value="internal"><span class="choice-top"><span class="choice-ico">▦</span><span class="radio"></span></span><span class="choice-title">Internal</span><span class="fine">Freshworks AI agents, like Freddy and digital workers. Uses internal tools.</span></button>'
-        + '<button type="button" class="choice' + (sw.audience === "public" ? " is-selected" : "") + '" data-action="audience" data-value="public"><span class="choice-top"><span class="choice-ico">⌖</span><span class="radio"></span></span><span class="choice-title">Public</span><span class="fine">Customers’ own AI clients, like Claude or Cursor. Uses external tools only.</span></button></div></div>';
-      var cancel = editId ? "#/servers/" + editId : "#/servers";
-      return page(crumbs, body, footerBar(detailsOk ? "Step 1 of 3" : "Add a name and a description of at least 20 characters", linkBtn(cancel, "Cancel") + (detailsOk ? linkBtn(base + "tools", "Continue", "primary") : disabledPrimary("Continue"))));
-    }
-    var candidates = state.tools.filter(function (tool) { return tool.status !== "deprecated"; });
-    var q = ui.listq.trim().toLowerCase();
-    var visible = candidates.filter(function (tool) {
-      return !q || (tool.name + " " + tool.id + " " + tool.path).toLowerCase().indexOf(q) !== -1;
+  /* =====================================================================
+     Create new tool (U2.1 to U4.3). Full page, three steps.
+     ===================================================================== */
+  var TOOL_STEPS = [{ id: "source", label: "Source" }, { id: "configure", label: "Configure" }, { id: "access", label: "Access" }];
+  var SOURCES = [["api", "API"], ["kg", "Knowledge Graph"], ["search", "Search"], ["skill", "Skill"], ["workflow", "Workflow"], ["composite", "Composite"]];
+
+  function toolWizard() {
+    if (!wiz.tool) wiz.tool = { source: "api", mode: "upload", file: null, ops: [], filter: "", parseError: "", endpoints: [], ep: { method: "POST", path: "" }, epError: "", configured: [], selected: null, access: "both", products: ["itsm", "itam"], plans: ["pro", "enterprise"] };
+    return wiz.tool;
+  }
+  function camel(name) {
+    var words = String(name).replace(/\(.*?\)/g, "").replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/).filter(function (w) { return !/^(a|an|the|to|of)$/i.test(w); });
+    return words.map(function (w, i) { w = w.toLowerCase(); return i ? w.charAt(0).toUpperCase() + w.slice(1) : w; }).join("");
+  }
+  function singular(w) { return w.replace(/ies$/, "y").replace(/s$/, ""); }
+  function nameFromEndpoint(method, path) {
+    var segs = path.split("/").filter(function (s) { return s && !/^api$|^v\d+$/.test(s); });
+    var last = segs[segs.length - 1] || "item";
+    var lastIsParam = /^\{.*\}$/.test(last);
+    var resources = segs.filter(function (s) { return !/^\{.*\}$/.test(s); });
+    var res = (resources[resources.length - 1] || "item").replace(/_/g, " ");
+    var parent = (resources[resources.length - 2] || res).replace(/_/g, " ");
+    var prevIsParam = segs.length > 1 && /^\{.*\}$/.test(segs[segs.length - 2]);
+    var cap = function (s) { return s.charAt(0).toUpperCase() + s.slice(1); };
+    if (method === "GET") return lastIsParam ? "Get " + singular(res) : prevIsParam ? "List " + singular(parent) + " " + res : "List " + res;
+    if (method === "DELETE") return "Delete " + singular(res);
+    if (method === "PUT" || method === "PATCH") return prevIsParam && !lastIsParam ? cap(res) + " " + singular(parent) : "Update " + singular(res);
+    return prevIsParam && !lastIsParam ? cap(res) + " " + singular(parent) : "Create " + singular(res);
+  }
+  function guessModule(path) {
+    if (/asset/.test(path)) return "Assets";
+    if (/change/.test(path)) return "Changes";
+    if (/requester/.test(path)) return "Requesters";
+    if (/solution|article/.test(path)) return "Knowledge";
+    if (/problem/.test(path)) return "Problems";
+    return "Tickets";
+  }
+  function pathInputs(path) {
+    return (path.match(/\{([^}]+)\}/g) || []).map(function (p) {
+      var n = p.slice(1, -1);
+      return { name: n, type: "Number", in: "path", required: true, description: n === "id" ? "" : "" };
     });
-    if (!visible.some(function (tool) { return tool.id === sw.selectedId; })) sw.selectedId = visible[0] ? visible[0].id : null;
-    var selected = toolById(sw.selectedId);
-    if (step === "tools") {
-      var list = '<div class="split-list"><div class="split-head"><h2>Registry</h2><span class="fine">' + sw.toolIds.length + ' on this server</span></div><div class="list-search"><input class="control" id="m-listq" data-model="listq" placeholder="Filter tools" value="' + esc(ui.listq) + '"></div>'
-        + visible.map(function (tool) {
-          var allowed = toolAllowed(tool, sw.audience);
-          var meta = '<span class="method method-' + esc(tool.method) + '">' + esc(tool.method) + '</span><span class="pick-path">' + esc(tool.path) + "</span>";
-          if (!allowed) meta += '</span><span class="pick-meta">Internal only';
-          else if (sw.toolIds.indexOf(tool.id) !== -1) meta += '</span><span class="pick-meta">Included';
-          return pick(tool.id === sw.selectedId, "sw-tool", tool.id, tool.name, meta);
-        }).join("") + "</div>";
-      var detail = '<div class="split-detail">';
-      if (!selected) detail += '<div class="empty"><strong>No tools in the registry.</strong></div>';
-      else {
-        var allowedNow = toolAllowed(selected, sw.audience);
-        var included = sw.toolIds.indexOf(selected.id) !== -1;
-        detail += "<h2 class=\"section-title\">" + esc(selected.name) + "</h2><p class=\"pathline\"><span class=\"method method-" + esc(selected.method) + "\">" + esc(selected.method) + "</span><span class=\"mono\">" + esc(selected.path) + "</span></p>";
-        detail += '<p class="prose mt16">' + esc(selected.description) + "</p>";
-        detail += '<div class="cluster mt16">' + badge(statusLabel(selected.status), selected.status) + badge(accessLabel(selected.access), "neutral") + badge(safetyLabel(selected.safety), selected.safety) + "</div>";
-        if (!allowedNow) {
-          detail += '<div class="banner banner-warning mt24"><p>This tool is internal only, so a public server cannot include it. Ask to raise the ceiling, or switch this server to internal.</p></div><a class="btn btn-secondary" href="' + widerHref(selected.id, "audience") + '">Request wider access</a>';
-        } else {
-          detail += '<div class="switch-row"><div><div class="strong">Include on this server</div><p class="fine">You can narrow its roles in the next step.</p></div><button type="button" class="switch' + (included ? " is-on" : "") + '" data-action="include-server-tool" data-id="' + esc(selected.id) + '" role="switch" aria-checked="' + (included ? "true" : "false") + '"><span></span></button></div>';
-        }
-      }
-      detail += "</div>";
-      var toolOk = sw.toolIds.length > 0;
-      return page(crumbs, head + '<div class="split">' + list + detail + "</div>", footerBar(toolOk ? "Step 2 of 3" : "Include at least one tool", linkBtn(base + "details", "Back") + (toolOk ? linkBtn(base + "access", "Continue", "primary") : disabledPrimary("Continue"))));
-    }
-    var chosen = sw.toolIds.map(toolById).filter(Boolean);
-    if (!chosen.some(function (tool) { return tool.id === sw.accessSelectedId; })) sw.accessSelectedId = chosen[0] ? chosen[0].id : null;
-    var current = toolById(sw.accessSelectedId);
-    var listAccess = '<div class="split-list"><div class="split-head"><h2>Selected tools (' + chosen.length + ")</h2></div>" + chosen.map(function (tool) {
-      var grant = sw.grants[tool.id] || tool.matrix;
-      var meta = '<span class="method method-' + esc(tool.method) + '">' + esc(tool.method) + '</span><span class="pick-path">' + esc(tool.path) + "</span>";
-      if (isNarrowed(grant, tool.matrix)) meta += '</span><span class="pick-meta">Narrowed';
-      return pick(current && tool.id === current.id, "sw-access", tool.id, tool.name, meta);
-    }).join("") + "</div>";
-    var detailAccess = '<div class="split-detail">';
-    if (!current) detailAccess += '<div class="empty"><strong>Include a tool first.</strong></div>';
-    else {
-      if (!sw.grants[current.id]) sw.grants[current.id] = S.clone(current.matrix);
-      var matrix = matrixTable(sw.grants[current.id], current.matrix, "grant", current.id);
-      detailAccess += '<div class="stack stack-wide"><div><h2 class="section-title">' + esc(current.name) + '</h2><p class="prose">Checked permissions are granted by this server. You can uncheck anything the tool allows. Locked boxes are off on the tool, which is the ceiling.</p><p class="fine">Ceiling: ' + esc(describeMatrix(current.matrix)) + "</p></div>";
-      detailAccess += '<div class="field"><span class="field-label">Role grant</span>' + matrix.html;
-      if (matrix.locked.length) {
-        detailAccess += '<div class="lock-note"><p class="fine">' + esc(matrix.locked.join(" · ")) + " is off on this tool.</p><a class=\"btn btn-secondary\" href=\"" + widerHref(current.id, "role") + "\">Request wider access</a></div>";
-      }
-      detailAccess += "</div></div>";
-    }
-    detailAccess += '<div class="block stack"><h2 class="section-title">Availability</h2><p class="prose">Derived from the selected tools. This list is read-only. Uncheck a plan to narrow. You cannot add a product or plan the tools do not already share.</p>' + plansEditor(sw.plans, "server", "server", sw.derived) + "</div></div>";
-    var issues = serverProblems(sw);
-    var save = issues.length ? disabledPrimary("Save server") : '<button type="button" class="btn btn-primary" data-action="save-server">Save server</button>';
-    return page(crumbs, head + '<div class="split">' + listAccess + detailAccess + "</div>", footerBar(issues[0] ? esc(issues[0]) : "Step 3 of 3", linkBtn(base + "tools", "Back") + save));
+  }
+  function draftFromOp(op, manual) {
+    var det = op.details || {};
+    var name = op.summary || nameFromEndpoint(op.method, op.path);
+    var id = camel(name);
+    return {
+      key: op.key, id: id, name: name, method: op.method, path: op.path, module: guessModule(op.path), owner: "ITSM Platform", status: "draft",
+      safety: op.method === "GET" ? "read" : op.method === "DELETE" ? "delete" : "write", version: "v1.0", updated: "Just now",
+      description: det.description || "", inputs: det.inputs ? clone(det.inputs) : pathInputs(op.path), access: "both", products: [], plans: [], history: { draft: "Just now" }, manual: !!manual
+    };
+  }
+  function syncConfigured(tw) {
+    var picked = tw.mode === "endpoint"
+      ? tw.endpoints.map(function (e) { return { key: e.method + " " + e.path, method: e.method, path: e.path, manual: true }; })
+      : tw.ops.filter(function (o) { return o.selected && !o.existing; });
+    var keep = {};
+    tw.configured.forEach(function (c) { keep[c.key] = c; });
+    tw.configured = picked.map(function (o) { return keep[o.key] || draftFromOp(o, o.manual); });
+    if (!tw.configured.some(function (c) { return c.key === tw.selected; })) tw.selected = tw.configured[0] ? tw.configured[0].key : null;
+  }
+  function loadSpec(tw, file, ops, details) {
+    tw.file = file; tw.parseError = ""; tw.filter = "";
+    tw.ops = ops.map(function (o, i) {
+      var existing = state.tools.filter(function (t) { return t.method === o[0] && t.path === o[1]; })[0];
+      return { key: o[0] + " " + o[1], method: o[0], path: o[1], summary: o[2], existing: existing ? existing.id : "", selected: false, details: details[o[0] + " " + o[1]] || null };
+    });
+  }
+  function sampleSpec(tw) {
+    var spec = S.SAMPLE_SPEC;
+    loadSpec(tw, spec.file, spec.ops, spec.details);
+    spec.preselect.forEach(function (i) { if (tw.ops[i] && !tw.ops[i].existing) tw.ops[i].selected = true; });
+  }
+  function parseSpecFile(tw, file, text) {
+    var size = file.size > 1024 * 1024 ? (file.size / 1024 / 1024).toFixed(1) + " MB" : Math.max(1, Math.round(file.size / 1024)) + " KB";
+    var doc;
+    try { doc = JSON.parse(text); } catch (e) { tw.parseError = "We couldn't read " + file.name + ". Upload an OpenAPI 3.x or Swagger 2.0 spec saved as JSON."; return; }
+    if (!doc || !doc.paths || !(doc.openapi || doc.swagger)) { tw.parseError = file.name + " isn't an OpenAPI 3.x or Swagger 2.0 spec. It needs an openapi or swagger version and a paths section."; return; }
+    var ops = [], details = {};
+    Object.keys(doc.paths).forEach(function (p) {
+      ["get", "post", "put", "patch", "delete"].forEach(function (m) {
+        var op = doc.paths[p][m];
+        if (!op) return;
+        var M = m.toUpperCase();
+        ops.push([M, p, op.summary || op.operationId || nameFromEndpoint(M, p)]);
+        var params = (op.parameters || []).concat(doc.paths[p].parameters || []).filter(function (x) { return x && x.name; }).map(function (x) {
+          var t = (x.schema && x.schema.type) || x.type || "string";
+          return { name: x.name, type: t === "integer" || t === "number" ? "Number" : t === "boolean" ? "Boolean" : t === "array" ? "Array" : "String", in: x.in === "path" ? "path" : x.in === "query" ? "query" : "body", required: !!x.required || x.in === "path", description: x.description || "" };
+        });
+        details[M + " " + p] = { description: op.description || "", inputs: params.length ? params : pathInputs(p) };
+      });
+    });
+    if (!ops.length) { tw.parseError = file.name + " has no operations under paths."; return; }
+    loadSpec(tw, { name: file.name, size: size }, ops, {});
+    tw.ops.forEach(function (o) { o.details = details[o.key] || null; });
   }
 
-  function widerHref(toolId, kind) {
-    return "#/tools/" + toolId + "/wider-access?kind=" + kind + "&return=" + encodeURIComponent(location.hash || "#/servers");
+  function viewToolWizard(step, params) {
+    var tw = toolWizard();
+    if (step !== "source") syncConfigured(tw);
+    if ((step === "configure" || step === "access") && !tw.configured.length) step = "source";
+    var allReady = tw.configured.every(function (c) { return readiness(c).ok; });
+    if (step === "access" && !allReady) step = "configure";
+    var sub = step === "configure" ? "Check each tool before you continue. Details are read-only. Use Edit to change them in the side panel." : "Turn an API into an MCP tool. Each operation you select becomes its own tool.";
+    var head = '<div class="page-head"><h1 class="page-title">Create new tool</h1><p class="page-sub">' + sub + "</p></div>";
+    var crumbsList = [{ label: "MCP Self-serve Studio", href: "#/tools" }, { label: "Create new tool" }];
+    var hrefFor = function (id) { return "#/tools/new/" + id; };
+    var view;
+    if (step === "configure") view = wizardConfigure(tw, params);
+    else if (step === "access") view = wizardAccess(tw);
+    else view = wizardSource(tw);
+    return { crumbs: crumbsList, body: head + '<div class="wizard' + (step === "configure" ? " is-tight" : "") + '">' + stepper(TOOL_STEPS, step, hrefFor) + view.body + "</div>", footer: view.footer, rail: view.rail || "" };
   }
 
-  function viewReviews() {
-    var rows = state.reviews.filter(function (review) { return review.status !== "withdrawn"; });
-    var body = '<div class="page-head"><div><h1 class="page-title">Reviews</h1><p class="page-sub">Production is maker-checker. The person who asks cannot be the person who approves. Switch “Acting as” to review a request you submitted.</p></div></div>';
-    if (!rows.length) body += '<div class="empty"><strong>No reviews yet.</strong><p>Promote a staging tool or server and request production approval.</p></div>';
-    else {
-      body += '<table class="table"><thead><tr><th>Request</th><th>Type</th><th>Maker</th><th>Reviewer</th><th>Status</th><th>Submitted</th></tr></thead><tbody>' + rows.map(function (review) {
-        var record = targetOf(review);
-        var name = record ? record.name : review.targetId;
-        var kind = review.status === "approved" ? "production" : review.status === "rejected" ? "deprecated" : "staging";
-        var label = review.status === "approved" ? "Approved" : review.status === "rejected" ? "Rejected" : "Pending";
-        return '<tr data-href="#/reviews/' + review.id + '"><td><a class="rowlink" href="#/reviews/' + review.id + '"><div class="name">' + esc(name) + '</div><div class="sub">' + esc(review.id) + "</div></a></td><td>" + (review.targetType === "tool" ? "Tool" : "Server") + "</td><td>" + esc(review.maker) + "</td><td>" + esc(review.reviewer) + "</td><td>" + badge(label, kind) + "</td><td>" + esc(review.created) + "</td></tr>";
-      }).join("") + "</tbody></table>";
+  function wizardSource(tw) {
+    var html = '<div class="section"><h2 class="section-title">What are you exposing?</h2><div class="tiles" role="radiogroup" aria-label="Source type">' + SOURCES.map(function (s) {
+      var on = tw.source === s[0];
+      return '<button type="button" class="tile' + (on ? " is-on" : "") + '" role="radio" aria-checked="' + on + '" data-act="source" data-value="' + s[0] + '"><span class="tile-ico"><img src="icons/source/' + s[0] + '.svg" alt=""></span>' + esc(s[1]) + "</button>";
+    }).join("") + "</div></div>";
+    if (tw.source !== "api") {
+      var label = SOURCES.filter(function (s) { return s[0] === tw.source; })[0][1];
+      html += '<div style="max-width:724px">' + inline("info", esc(label) + " tools aren't part of this prototype yet. Choose API to turn an OpenAPI spec or a single endpoint into tools.") + "</div>";
+      return { body: html, footer: { note: "", actions: btn("Cancel", { href: "#/tools" }) + btn("Continue", { kind: "primary", disabled: true }) } };
     }
-    return page(crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Reviews" }]), body);
-  }
-
-  function viewReview(id) {
-    var review = reviewById(id);
-    var crumbs = crumbHtml([{ label: "MCP Studio", href: "#/tools" }, { label: "Reviews", href: "#/reviews" }, { label: review ? "Review" : "Not found" }]);
-    if (!review) return notFound(crumbs);
-    var record = targetOf(review);
-    if (!record) return notFound(crumbs);
-    var base = viewTools();
-    var hint = tag(safetyLabel(record.safety || "read"), "blue");
-    var stage = tag(record.status === "production" ? "Production" : "Staging", record.status === "production" ? "green" : "blue");
-    var drawer = '<div class="backdrop"></div><aside class="drawer"><a class="drawer-x" href="#/tools" aria-label="Close">×</a><div class="drawer-body">' +
-      '<h1 class="page-title">' + esc(record.name) + '</h1><p class="hint-12">' + esc(record.id) + " · " + esc(record.method || "GET") + " " + esc(record.path || "") + "</p>" +
-      '<div class="kicker">' + stage + hint + tag("Internal + external", "grey") + "</div>" +
-      '<div class="tabs"><span class="tab is-active">Overview</span><span class="tab">Inputs</span><span class="tab">Availability</span><span class="tab">Used in</span></div>' +
-      '<div class="life"><div class="life-step is-done"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">Draft</div><div class="life-when">Today</div></div>' +
-      '<div class="life-step is-done"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">Validated</div><div class="life-when">Today</div></div>' +
-      '<div class="life-step is-done"><div class="life-track"><span class="life-dot"></span><span class="life-line"></span></div><div class="life-label">Staging</div><div class="life-when">Today</div></div>' +
-      '<div class="life-step is-current"><div class="life-track"><span class="life-dot"></span></div><div class="life-label">Production</div><div class="life-when">Waiting</div></div></div>' +
-      '<div class="inline inline-info"><span class="inline-ico">i</span><p>' + esc(review.maker) + " asked to move this tool to Production. You are the reviewer: someone other than the maker must approve. Changes reach the gateway in about 2 minutes after approval.</p></div>" +
-      '<div class="kv"><div class="kv-row"><div class="k">Tool ID</div><div class="v">' + esc(record.id) + '</div></div><div class="kv-row"><div class="k">Source</div><div class="v">' + esc((record.method || "GET") + " " + (record.path || "")) + '</div></div><div class="kv-row"><div class="k">Module</div><div class="v">' + esc(record.module || "Tickets") + '</div></div><div class="kv-row"><div class="k">Hint for the LLM</div><div class="v">Read</div></div><div class="kv-row"><div class="k">Owner</div><div class="v">' + "ITSM Platform" + '</div></div><div class="kv-row"><div class="k">Version</div><div class="v">v1.0 · in staging since today</div></div></div>' +
-      '<div><div class="section-title">Readiness checks <span class="tag tag-green">4 of 4 passed</span></div><ul class="checks"><li><span class="mark-pass">✓</span> Tool ID follows verbNoun format</li><li><span class="mark-pass">✓</span> Description is 40 or more characters</li><li><span class="mark-pass">✓</span> Every required input has a description</li><li><span class="mark-pass">✓</span> Safety hint is set (Read)</li></ul></div>' +
-      (ui.rejectOpen ? textField("reject.reason", "Reason for the maker", ui.rejectReason, { area: true }) : "") +
-      '</div><div class="drawer-foot"><button type="button" class="btn btn-secondary" data-action="open-reject">Withdraw request</button><button type="button" class="btn btn-primary" data-action="approve-review" data-id="' + review.id + '">Approve</button></div></aside>';
-    base.overlay = drawer;
-    base.footer = "";
-    return base;
-    var me = persona().name;
-    var pending = review.status === "pending";
-    var can = pending && me === review.reviewer && me !== review.maker;
-    var why = "";
-    if (pending && me === review.maker) why = "You submitted this. A different person has to approve it.";
-    else if (pending && me !== review.reviewer) why = "Assigned to " + review.reviewer + ".";
-    else if (review.status === "approved") why = "Approved by " + review.reviewer + ".";
-    else if (review.status === "rejected") why = "Rejected by " + review.reviewer + ".";
-    var body = '<div class="kicker">' + badge(review.targetType === "tool" ? "Tool" : "Server", "neutral") + badge(statusLabel(record.status), record.status) + "</div>";
-    var showSub = !(pending && me === review.reviewer);
-    body += '<div class="page-head"><div><h1 class="page-title">' + esc(record.name) + '</h1>' + (showSub && why ? '<p class="page-sub">' + esc(why) + "</p>" : "") + "</div></div>";
-    if (pending && me === review.reviewer) {
-      body += '<div class="banner banner-info"><p>' + esc(review.maker) + " asked to move this to production. You are the reviewer: someone other than the maker must approve. Check the description, safety hint, and inputs.</p></div>";
-    }
-    body += lifecycle(record, pending);
-    if (review.note) body += '<div class="block"><h2 class="section-title">Note from ' + esc(review.maker) + '</h2><p class="prose">' + esc(review.note) + "</p></div>";
-    if (review.reason) body += '<div class="banner banner-warning"><p>' + esc(review.reason) + "</p></div>";
-    if (review.targetType === "tool") {
-      body += '<div class="facts"><div class="fact"><span class="k">Tool ID</span><span class="v mono">' + esc(record.id) + '</span></div><div class="fact"><span class="k">Source</span><span class="v mono">' + esc(record.method) + " " + esc(record.path) + '</span></div><div class="fact"><span class="k">Module</span><span class="v">' + esc(record.module) + '</span></div><div class="fact"><span class="k">Owner</span><span class="v">' + esc(record.owner) + '</span></div><div class="fact"><span class="k">Safety hint</span><span class="v">' + esc(safetyLabel(record.safety)) + '</span></div><div class="fact"><span class="k">Offered on</span><span class="v">' + esc(offeredPhrase(record.plans)) + "</span></div></div>";
-      body += '<div class="block"><h2 class="section-title">Description</h2><p class="prose">' + esc(record.description) + "</p></div>";
-      body += '<div class="block"><h2 class="section-title">Inputs</h2>' + inputsTable(record.inputs) + "</div>";
-      body += '<div class="block"><h2 class="section-title">Role ceiling</h2><p class="fine mb16">' + esc(describeMatrix(record.matrix)) + "</p>" + matrixTable(record.matrix, null, "readonly", record.id).html + "</div>";
-      body += '<div class="block">' + checklist(readiness(record).checks) + "</div>";
+    html += '<div class="stack-12"><div class="segmented" role="tablist" aria-label="How to add the API">' +
+      '<button type="button" role="tab" aria-selected="' + (tw.mode === "upload") + '" class="' + (tw.mode === "upload" ? "is-on" : "") + '" data-act="mode" data-value="upload">Upload Spec</button>' +
+      '<button type="button" role="tab" aria-selected="' + (tw.mode === "endpoint") + '" class="' + (tw.mode === "endpoint" ? "is-on" : "") + '" data-act="mode" data-value="endpoint">Enter endpoint</button></div>';
+    var footer;
+    if (tw.mode === "endpoint") {
+      var r = endpointPanel(tw);
+      html += r.body + "</div>";
+      footer = { note: tw.endpoints.length ? plural(tw.endpoints.length, "endpoint", "endpoints") + " added" : "", actions: btn("Cancel", { href: "#/tools" }) + btn("Continue", { kind: "primary", href: "#/tools/new/configure", disabled: !tw.endpoints.length }) };
+    } else if (!tw.file) {
+      html += '<div class="stack-8"><p class="caption"><span class="strong" style="color:var(--color-text-primary)">OpenAPI or Swagger spec</span> (OpenAPI 3.x or Swagger 2.0 JSON, up to 40MB)</p>' +
+        '<label class="dropzone" data-drop="spec"><input type="file" class="sr-only" accept=".json,application/json" data-act="spec-file"><span class="link">' + ico("attach") + 'Upload spec</span><span class="muted">or drop a file here</span></label>' +
+        (tw.parseError ? '<div style="max-width:724px">' + inline("error", esc(tw.parseError)) + "</div>" : "") +
+        '<div class="inline-flex">' + btn("Try a sample spec", { kind: "link", act: "sample-spec" }) + btn("Enter an endpoint manually", { kind: "link", act: "mode", data: ' data-value="endpoint"' }) + "</div></div></div>";
+      footer = { note: "", actions: btn("Cancel", { href: "#/tools" }) + btn("Continue", { kind: "primary", disabled: true }) };
     } else {
-      body += '<div class="facts"><div class="fact"><span class="k">Endpoint</span><span class="v mono">' + esc(record.endpoint) + '</span></div><div class="fact"><span class="k">Audience</span><span class="v">' + esc(audienceLabel(record.audience)) + '</span></div><div class="fact"><span class="k">Owner</span><span class="v">' + esc(record.owner) + '</span></div><div class="fact"><span class="k">Offered on</span><span class="v">' + esc(offeredPhrase(record.plans)) + "</span></div></div>";
-      body += '<div class="block"><h2 class="section-title">Description</h2><p class="prose">' + esc(record.description) + "</p></div>";
-      body += '<div class="block"><h2 class="section-title">Tools and grants</h2>' + record.toolIds.map(function (toolId) {
-        var tool = toolById(toolId);
-        if (!tool) return "";
-        var grant = record.grants[toolId] || tool.matrix;
-        return '<div class="input-card"><div class="strong">' + esc(tool.name) + '</div><p class="fine mt8">' + esc(describeMatrix(grant)) + (isNarrowed(grant, tool.matrix) ? " · Narrowed" : "") + "</p></div>";
+      var q = tw.filter.trim().toLowerCase();
+      var visible = tw.ops.filter(function (o) { return !q || (o.method + " " + o.path + " " + o.summary).toLowerCase().indexOf(q) !== -1; });
+      var selectable = visible.filter(function (o) { return !o.existing; });
+      var nSel = tw.ops.filter(function (o) { return o.selected; }).length;
+      var allOn = selectable.length && selectable.every(function (o) { return o.selected; });
+      var someOn = selectable.some(function (o) { return o.selected; });
+      html += '<div class="stack-8"><p class="caption"><span class="strong" style="color:var(--color-text-primary)">OpenAPI or Swagger spec</span></p><div class="file-row"><span class="file-field">' + ico("doc") + "<span>" + esc(tw.file.name) + " (" + esc(tw.file.size) + ")</span></span>" +
+        '<label class="btn btn-secondary">' + ico("attach") + 'Upload spec<input type="file" class="sr-only" accept=".json,application/json" data-act="spec-file"></label></div>' + (tw.parseError ? '<div style="max-width:724px">' + inline("error", esc(tw.parseError)) + "</div>" : "") + "</div></div>";
+      html += '<div class="stack-12"><div class="row-between"><div class="section" style="gap:0"><h2 class="section-title">Select operations</h2><p class="caption">' + plural(tw.ops.length, "operation", "operations") + ' found. Each one you select becomes its own tool.</p></div><label class="search is-sm">' + ico("Search") + '<input id="f-opfilter" data-model="opfilter" placeholder="Filter by path or summary" aria-label="Filter operations" value="' + esc(tw.filter) + '"></label></div>' +
+        '<div class="table-card"><table class="dt is-compact"><colgroup><col style="width:52px"><col style="width:120px"><col style="width:40%"><col></colgroup><thead><tr><th class="col-check"><input type="checkbox" data-act="ops-all" aria-label="Select all operations"' + (allOn ? " checked" : "") + (someOn && !allOn ? ' data-indeterminate="1"' : "") + "></th>" + sortHead("Method") + sortHead("Path") + sortHead("Summary") + "</tr></thead><tbody>" +
+        (visible.length ? visible.map(function (o) {
+          return '<tr class="' + (o.existing ? "is-off is-static" : "") + '" data-op="' + esc(o.key) + '"><td class="col-check"><input type="checkbox" data-act="op" data-key="' + esc(o.key) + '" aria-label="Select ' + esc(o.method + " " + o.path) + '"' + (o.selected ? " checked" : "") + (o.existing ? " disabled" : "") + "></td><td>" + methodTag(o.method) + "</td><td>" + esc(o.path) + '</td><td><span class="cell-inline"><span>' + esc(o.summary) + "</span>" + (o.existing ? tag("Already a tool", "orange") : "") + "</span></td></tr>";
+        }).join("") : '<tr class="is-static"><td colspan="4" class="muted">No operations match this filter.</td></tr>') + "</tbody></table></div></div>";
+      footer = { note: "", actions: btn("Cancel", { href: "#/tools" }) + btn(nSel ? "Continue with " + plural(nSel, "tool", "tools") : "Continue", { kind: "primary", href: "#/tools/new/configure", disabled: !nSel }) };
+    }
+    return { body: html, footer: footer };
+  }
+
+  function endpointPanel(tw) {
+    var html = '<div class="stack-12" style="max-width:724px"><div style="display:grid;grid-template-columns:140px 1fr;gap:12px;align-items:start">' +
+      field("Method", select("ep.method", tw.ep.method, ["GET", "POST", "PUT", "PATCH", "DELETE"])) +
+      field("Endpoint path", input("ep.path", tw.ep.path, { placeholder: "/api/v2/tickets/{id}/merge", error: tw.epError }), "Relative to the product's API base URL, for example /api/v2/...", tw.epError) + "</div>" +
+      "<div>" + btn("Add Endpoint", { kind: "link", act: "add-endpoint", data: ' style="font-size:14px;padding:2px 0"' }) + "</div>";
+    if (tw.endpoints.length) {
+      html += '<div class="table-card"><table class="dt is-compact"><colgroup><col style="width:110px"><col><col style="width:30%"><col style="width:52px"></colgroup><thead><tr><th>Method</th><th>Path</th><th>Inputs found</th><th><span class="sr-only">Remove</span></th></tr></thead><tbody>' +
+        tw.endpoints.map(function (e, i) {
+          var params = (e.path.match(/\{([^}]+)\}/g) || []).map(function (p) { return p.slice(1, -1); });
+          return '<tr class="is-static"><td>' + methodTag(e.method) + "</td><td>" + esc(e.path) + '</td><td class="' + (params.length ? "" : "muted") + '">' + (params.length ? esc(params.join(", ")) + " · from path" : "None in the path") + '</td><td><button type="button" class="icon-btn" data-act="remove-endpoint" data-index="' + i + '" aria-label="Remove ' + esc(e.method + " " + e.path) + '">' + ico("Delete") + "</button></td></tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+    return { body: html + "</div>" };
+  }
+  function addEndpoint(tw) {
+    var path = (tw.ep.path || "").trim();
+    var m = tw.ep.method;
+    if (!path) { tw.epError = "Enter the endpoint path."; return; }
+    if (path.charAt(0) !== "/") { tw.epError = "Start the path with /, for example /api/v2/tickets."; return; }
+    if (/\s/.test(path)) { tw.epError = "Paths can't contain spaces."; return; }
+    var existing = state.tools.filter(function (t) { return t.method === m && t.path === path; })[0];
+    if (existing) { tw.epError = existing.name + " (" + existing.id + ") already uses " + m + " " + path + "."; return; }
+    if (tw.endpoints.some(function (e) { return e.method === m && e.path === path; })) { tw.epError = "You've already added this endpoint."; return; }
+    tw.endpoints.push({ method: m, path: path });
+    tw.ep = { method: m, path: "" };
+    tw.epError = "";
+  }
+
+  function wizardConfigure(tw, params) {
+    var sel = tw.configured.filter(function (c) { return c.key === tw.selected; })[0] || tw.configured[0];
+    var ready = tw.configured.filter(function (c) { return readiness(c).ok; }).length;
+    var fix = tw.configured.filter(function (c) { return !readiness(c).ok; })[0];
+    var html = "";
+    if (fix) html += inline("warning", esc(fix.name) + " needs a fix: " + fixHint(fix) + " before you continue.");
+    var list = '<section class="tool-list" aria-label="Selected tools"><div class="tool-list-head"><h2 class="section-title">Selected tools (' + tw.configured.length + ')</h2><p class="caption">Select a tool to see its details</p></div><div class="stack-8" style="gap:4px;margin-top:8px">' +
+      tw.configured.map(function (c) {
+        var r = readiness(c);
+        return '<button type="button" class="tool-item' + (c.key === sel.key ? " is-on" : "") + '" data-act="pick-op" data-key="' + esc(c.key) + '" aria-pressed="' + (c.key === sel.key) + '"><span class="tool-item-name">' + esc(c.name) + '</span><span class="mono-sub">' + esc(c.method + " " + c.path) + '</span><span class="tool-item-meta">' + hintTag(c.safety) + (r.ok ? tag("Ready", "green") : tag("Needs a fix", "orange")) + "<span>· " + plural(c.inputs.length, "input", "inputs") + "</span></span></button>";
+      }).join("") + "</div></section>";
+    var pane = params.pane === "inputs" ? "inputs" : "details";
+    var base = "#/tools/new/configure";
+    var detail = '<section class="tool-detail" aria-label="Tool details"><div class="detail-head"><div class="section" style="gap:0"><h2 class="title-16">' + esc(sel.name) + '</h2><p class="mono-sub">' + esc(sel.id + " · " + sel.method + " " + sel.path) + "</p></div>" + btn("Edit details", { href: base + "?edit=" + encodeURIComponent(sel.key) }) + "</div>";
+    detail += tabs([{ id: "details", label: "Details", href: base }, { id: "inputs", label: "Inputs (" + sel.inputs.length + ")", href: base + "?pane=inputs" }], pane);
+    if (pane === "inputs") {
+      detail += '<div class="row-between"><p class="caption">' + (sel.manual ? "You entered this endpoint manually, so only the inputs in its path were found." : "Read-only. Use the pencil to edit one input in the side panel.") + "</p>" + btn("Add input", { icon: "circleplus", href: base + "?pane=inputs&edit=" + encodeURIComponent(sel.key) + "&etab=inputs&input=" + sel.inputs.length }) + "</div>" +
+        inputsTable(sel.inputs, function (n) { return base + "?pane=inputs&edit=" + encodeURIComponent(sel.key) + "&etab=inputs&input=" + n; });
+    } else {
+      var desc = (sel.description || "").trim();
+      detail += '<div class="kv">' + [["Tool ID", esc(sel.id)], ["Display name", esc(sel.name)], ["Description the AI reads", desc ? esc(desc) : '<span class="kv-v is-missing">Not set yet. The spec has no summary for this operation.</span>'], ["Module", esc(sel.module)], ["Owner", esc(sel.owner)], ["Safety hint", hintTag(sel.safety)]].map(function (r) {
+        return '<div class="kv-row"><span class="kv-k">' + r[0] + '</span><span class="kv-v">' + r[1] + "</span></div>";
+      }).join("") + "</div>" + preview(sel);
+    }
+    detail += "</section>";
+    html += '<div class="master">' + list + detail + "</div>";
+    var rail = "";
+    if (params.edit) {
+      var op = tw.configured.filter(function (c) { return c.key === params.edit; })[0];
+      if (op) {
+        var others = tw.configured.filter(function (c) { return c.key !== op.key; }).map(function (c) { return c.id; });
+        var editBase = base + "?" + (pane === "inputs" ? "pane=inputs&" : "") + "edit=" + encodeURIComponent(op.key);
+        rail = editRail({ key: "op:" + op.key, source: op, base: editBase, cancel: base + (pane === "inputs" ? "?pane=inputs" : ""), idLocked: false, wizard: true, otherIds: others, usedIn: [], save: function (d) { saveOpEdit(op.key, d); } }, params);
+      }
+    }
+    return { body: html, rail: rail, footer: { note: ready + " of " + plural(tw.configured.length, "tool", "tools") + " ready", actions: btn("Back", { href: "#/tools/new/source" }) + btn("Continue", { kind: "primary", href: "#/tools/new/access", disabled: ready < tw.configured.length }) } };
+  }
+  function fixHint(t) {
+    var r = readiness(t);
+    if (!r.checks[1].pass) return "add a description the AI reads";
+    if (!r.checks[2].pass) return "describe every required input";
+    if (!r.checks[0].pass) return "rename the tool ID to verbNoun camelCase";
+    return "set a safety hint";
+  }
+
+  function wizardAccess(tw) {
+    var n = tw.configured.length;
+    var html = '<div class="section"><h2 class="section-title">Who can use these tools?</h2><p class="caption">Applies to all ' + plural(n, "tool", "tools") + ". You can change it for a single tool later.</p></div>";
+    html += '<div class="choices" role="radiogroup" aria-label="Who can use these tools">' +
+      choice(tw.access === "internal", "wiz-access", "internal", "aud-internal", "Internal", "Freshworks AI agents only, like Freddy and digital workers. Usable in internal servers.") +
+      choice(tw.access === "external", "wiz-access", "external", "aud-external", "External", "Customers only, through public servers they connect to their own AI clients.") +
+      choice(tw.access === "both", "wiz-access", "both", "aud-both", "Internal and external", "One tool definition for both internal and public servers.") + "</div>";
+    if (tw.access === "internal") html += inline("info", "Internal tools are only usable in internal servers, so no product or plan settings are needed.");
+    else html += productsPlans(tw.products, tw.plans, "wiz") + inline("info", "Tools available to customers need a reviewer's approval before they go live. Customers can use them but can't create or change them.");
+    var ok = tw.access === "internal" || (tw.products.length && tw.plans.length);
+    return { body: html, footer: { note: plural(n, "tool", "tools") + " · Saved as drafts until validated", actions: btn("Back", { href: "#/tools/new/configure" }) + btn("Create " + plural(n, "tool", "tools"), { kind: "primary", act: "create-tools", disabled: !ok }) } };
+  }
+
+  /* ---------- saving edits ---------- */
+  function saveToolEdit(id, d) {
+    var t = toolById(id);
+    if (!t) return;
+    ["name", "module", "owner", "description", "safety", "inputs", "access", "products", "plans"].forEach(function (k) { t[k] = clone(d[k]); });
+    if (t.access === "internal") { t.products = []; t.plans = []; }
+    t.updated = "Just now";
+    toast({ title: "Changes saved", text: t.name + " is updated." });
+  }
+  function saveOpEdit(key, d) {
+    var tw = toolWizard();
+    tw.configured = tw.configured.map(function (c) { return c.key === key ? Object.assign(clone(d), { key: key }) : c; });
+    tw.selected = key;
+  }
+  function createTools() {
+    var tw = toolWizard();
+    var made = tw.configured.map(function (c) {
+      var t = clone(c);
+      delete t.key; delete t.manual;
+      t.access = tw.access;
+      t.products = tw.access === "internal" ? [] : tw.products.slice();
+      t.plans = tw.access === "internal" ? [] : tw.plans.slice();
+      t.status = "draft"; t.updated = "Just now"; t.history = { draft: "Just now" };
+      return t;
+    });
+    made.forEach(function (t) { state.tools.push(t); state.createdIds.push(t.id); });
+    wiz.tool = null;
+    ui.status = "all"; ui.q = ""; ui.page = 1;
+    toast({ title: plural(made.length, "draft tool", "draft tools") + " created", text: "Run validation on each one to make it available to servers.", link: { label: "View drafts", href: "#/tools?status=draft" } });
+    go("#/tools");
+  }
+
+  /* =====================================================================
+     Virtual MCP servers tab (U6.2) with the server details rail (U6.12)
+     ===================================================================== */
+  function serverKpis() {
+    var all = state.servers, n = all.length;
+    var pub = all.filter(function (s) { return s.status === "published"; }).length;
+    var internal = all.filter(function (s) { return s.audience === "internal"; }).length;
+    function pct(v) { return Math.round((v / n) * 100) + "% of " + n + " servers"; }
+    return kpis([["Servers", n, "All servers in the studio"], ["Published", pub, pct(pub)], ["Internal", internal, pct(internal)], ["Public", n - internal, pct(n - internal)]]);
+  }
+  function safetyMix(ids) {
+    var c = { read: 0, write: 0, delete: 0 };
+    ids.map(toolById).filter(Boolean).forEach(function (t) { c[t.safety]++; });
+    return ["read", "write", "delete"].filter(function (k) { return c[k]; }).map(function (k) { return c[k] + " " + k; }).join(", ");
+  }
+  function serverMenu() {
+    var opts = [["all", "All statuses"], ["published", "Published"], ["waiting", "Waiting for approval"], ["draft", "Draft"]];
+    return '<div class="menu" role="menu"><div class="menu-label">Status</div>' + opts.map(function (o) {
+      return '<button type="button" class="menu-item' + (ui.sstatus === o[0] ? " is-on" : "") + '" role="menuitemradio" aria-checked="' + (ui.sstatus === o[0]) + '" data-act="sfilter" data-value="' + o[0] + '"><span>' + o[1] + "</span>" + (ui.sstatus === o[0] ? ico("Check") : "") + "</button>";
+    }).join("") + "</div>";
+  }
+  function viewServers(params) {
+    var q = ui.sq.trim().toLowerCase();
+    var rows = state.servers.filter(function (s) {
+      if (ui.sstatus !== "all" && s.status !== ui.sstatus) return false;
+      return !q || [s.name, endpointOf(s), s.owner].join(" ").toLowerCase().indexOf(q) !== -1;
+    });
+    var body = studioHead("servers") + serverKpis();
+    body += '<div class="table-card"><div class="table-toolbar"><label class="search">' + ico("Search") + '<input id="f-sq" data-model="sq" placeholder="Search by server name, endpoint or owner" aria-label="Search servers" value="' + esc(ui.sq) + '"></label>' +
+      '<div class="table-actions"><button type="button" class="btn btn-secondary" data-act="menu" aria-haspopup="menu" aria-expanded="' + ui.menu + '">' + ico("filter") + "Filter" + (ui.sstatus !== "all" ? " (1)" : "") + ico("chevdown") + "</button>" + (ui.menu ? serverMenu() : "") +
+      btn("New virtual MCP server", { kind: "primary", icon: "circleplus", href: "#/servers/new/details?fresh=1" }) + "</div></div>";
+    if (!rows.length) {
+      body += '<div class="empty"><img src="icons/ui/empty-not-found.svg" alt=""><h2 class="title-16">No servers match these filters</h2><p>Try a different search or clear the filters.</p>' + btn("Clear filters", { act: "clear-sfilters" }) + "</div>";
+    } else {
+      body += '<table class="dt"><colgroup><col style="width:27%"><col style="width:10%"><col style="width:9%"><col style="width:13%"><col style="width:16%"><col style="width:12%"><col style="width:13%"></colgroup><thead><tr>' +
+        ["Server", "Audience", "Tools", "Owner", "Status", "Usage today", "Last updated"].map(sortHead).join("") + "</tr></thead><tbody>" +
+        rows.map(function (s) {
+          return '<tr data-href="#/servers?server=' + s.id + '"' + (params.server === s.id ? ' class="is-selected"' : "") + '><td><a class="cell-title" href="#/servers?server=' + s.id + '">' + esc(s.name) + '</a><div class="cell-sub">' + esc(endpointOf(s)) + "</div></td><td>" + (s.audience === "public" ? "Public" : "Internal") + "</td><td>" + plural(s.toolIds.length, "tool", "tools") +
+            "</td><td>" + esc(s.owner) + "</td><td>" + serverStatusTag(s.status) + "</td><td>" + esc(s.usage) + "</td><td>" + esc(s.updated) + "</td></tr>";
+        }).join("") + "</tbody></table>" + pager(1, 1);
+    }
+    body += "</div>";
+    var rail = "";
+    if (params.server) { var s = serverById(params.server); if (s) rail = serverRail(s, params); }
+    return { crumbs: [{ label: "MCP Self-serve Studio", href: "#/tools" }, { label: "Virtual MCP servers" }], body: body, rail: rail };
+  }
+  function roleNames(ids) { return S.ROLES.filter(function (r) { return ids.indexOf(r.id) !== -1; }).map(function (r) { return r.name; }); }
+  function serverMessage(s) {
+    if (s.approvedToday) {
+      var where = s.audience === "public" && s.products && s.products.length ? "Customers on " + listPhrase(s.products.map(productName)) + " " + listPhrase((s.plans || []).map(planName)) + " can now connect." : "AI clients can now connect.";
+      return inline("success", "Approved by " + esc(s.approvedBy) + " today. " + esc(where));
+    }
+    if (s.status === "waiting") {
+      if (me() === s.reviewer) return inline("info", esc(s.maker) + " sent this server for approval. Someone other than the maker must approve it before customers can connect." + (s.note ? "<br>Note: “" + esc(s.note) + "”" : ""));
+      return inline("info", "Waiting on " + esc(s.reviewer) + " to approve. Changes are locked until they respond.");
+    }
+    if (s.changes) return inline("warning", esc(s.changes.reviewer) + " asked for changes: “" + esc(s.changes.reason) + "” Update the server, then send it for approval again.");
+    if (s.status === "draft") return inline("info", "This server is a draft. Continue setup to pick its tools and access, then send it for approval.");
+    return "";
+  }
+  function serverRail(s, params) {
+    if (params.mode === "edit") return serverEditRail(s);
+    if (params.mode === "reject") return serverRejectRail(s);
+    var tab = params.tab || "overview";
+    var base = "#/servers?server=" + s.id;
+    var url = "https://" + endpointOf(s);
+    var body = railHead(s.name, endpointOf(s), serverStatusTag(s.status) + tag(s.audience === "public" ? "Public" : "Internal", "grey") + tag(plural(s.toolIds.length, "tool", "tools"), "grey"));
+    body += tabs([{ id: "overview", label: "Overview", href: base }, { id: "tools", label: "Tools (" + s.toolIds.length + ")", href: base + "&tab=tools" }, { id: "access", label: "Access", href: base + "&tab=access" }, { id: "usage", label: "Usage", href: base + "&tab=usage" }], tab);
+    if (tab === "tools") {
+      body += s.toolIds.length ? '<div class="rows">' + s.toolIds.map(toolById).filter(Boolean).map(function (t) {
+        return '<a class="row" href="#/tools?tool=' + t.id + '"><span class="row-main"><span class="strong">' + esc(t.name) + '</span><span class="mono-sub">' + esc(t.id) + '</span></span><span class="tags">' + hintTag(t.safety) + statusTag(t.status) + "</span></a>";
+      }).join("") + "</div>" : '<p class="empty-inline">No tools picked yet.</p>';
+    } else if (tab === "access") {
+      body += '<div class="facts"><div class="fact"><span class="fact-k">Audience</span><span class="fact-v">' + (s.audience === "public" ? "Public" : "Internal") + '</span></div><div class="fact"><span class="fact-k">Roles</span><span class="fact-v">' + esc(roleNames(s.roles).join(", ")) + "</span></div></div>" +
+        '<div class="rail-section"><h3 class="section-title">Which roles can call each tool?</h3>' + roleSummary(s.roles) + "</div>" +
+        (s.audience === "public" ? '<div class="stack-8"><span class="fact-k">Where customers can use it</span><div class="tags">' + ((s.products || []).map(function (p) { return tag(productName(p), "blue"); }).join("") + (s.plans || []).map(function (p) { return tag(planName(p), "blue"); }).join("") || '<span class="muted">Wherever all of its tools are available</span>') + "</div></div>" : "");
+    } else if (tab === "usage") {
+      body += s.status === "published" ? '<div class="facts"><div class="fact"><span class="fact-k">Calls today</span><span class="fact-v">' + esc(s.usage) + '</span></div><div class="fact"><span class="fact-k">Last updated</span><span class="fact-v">' + esc(s.updated) + "</span></div></div>" : '<p class="empty-inline">Usage appears once the server is live.</p>';
+    } else {
+      body += serverMessage(s);
+      body += '<div class="rail-section"><h3 class="section-title">Connect an AI client</h3><p class="caption">' + (s.audience === "public" ? "Customers sign in with their Freshworks account. Roles and limits apply automatically." : "Freshworks AI agents connect with the server URL. Roles apply automatically.") + "</p>" +
+        '<div class="stack-8"><span class="fact-k">Server URL</span><div class="url-row"><input class="control is-locked" readonly value="' + esc(url) + '" aria-label="Server URL">' + btn("Copy URL", { icon: "Copy", act: "copy-url", data: ' data-url="' + esc(url) + '"' }) + "</div></div>" +
+        [["Claude", "Open Settings, then Connectors, choose Add custom connector, and paste the URL."], ["Cursor", "Add the URL as a new MCP server in Cursor settings."], ["Digital worker", "Choose this server in the digital worker's tool settings."]].map(function (c) {
+          return '<div class="connect"><span class="strong">' + c[0] + '</span><span class="caption">' + c[1] + "</span></div>";
+        }).join("") + "</div>";
+      var mix = safetyMix(s.toolIds);
+      body += '<div class="facts">' + [["Owner", s.owner], ["Audience", s.audience === "public" ? "Public" : "Internal"], ["Roles", roleNames(s.roles).join(", ")], ["Tools", s.toolIds.length + (mix ? " · " + mix : "")]].map(function (f) {
+        return '<div class="fact"><span class="fact-k">' + f[0] + '</span><span class="fact-v">' + esc(f[1]) + "</span></div>";
       }).join("") + "</div>";
     }
-    if (ui.rejectOpen && can) {
-      body += '<div class="block stack">' + textField("reject.reason", "Reason for the maker", ui.rejectReason, { area: true, placeholder: "Description is too vague for a customer-facing tool." }) + "</div>";
+    var foot;
+    if (s.status === "waiting" && me() === s.reviewer) foot = btn("Ask for changes", { href: base + "&mode=reject" }) + btn("Approve", { kind: "primary", act: "approve-server", data: ' data-id="' + s.id + '"' });
+    else if (s.status === "waiting") foot = btn("Withdraw request", { act: "withdraw-server", data: ' data-id="' + s.id + '"' });
+    else if (s.status === "draft") foot = btn("Edit server", { href: base + "&mode=edit" }) + btn("Continue setup", { kind: "primary", href: "#/servers/new/details?fresh=1&resume=" + s.id });
+    else foot = btn("Edit server", { href: base + "&mode=edit" }) + btn("View usage", { kind: "primary", href: base + "&tab=usage" });
+    return railShell({ body: body, footer: foot });
+  }
+  function serverEditRail(s) {
+    if (!ui.serverDraft || ui.serverDraft.id !== s.id) ui.serverDraft = { id: s.id, data: { name: s.name, description: s.description || "", owner: s.owner, roles: s.roles.slice() } };
+    var d = ui.serverDraft.data;
+    var taken = state.servers.some(function (x) { return x.id !== s.id && x.name.trim().toLowerCase() === d.name.trim().toLowerCase(); });
+    var nameErr = !d.name.trim() ? "Add a server name." : taken ? "A server with this name already exists." : "";
+    var body = railHead("Edit server", endpointOf(s), "");
+    body += '<div class="form">' + field("Server name", input("sedit.name", d.name, { error: nameErr }), "Shown to people. Keep it short and specific.", nameErr) +
+      field("Endpoint", input("sedit.endpoint", endpointOf(s), { locked: true }), "AI clients already connect here, so it can't change.") +
+      field("Description", textarea("sedit.description", d.description, { rows: 3 })) +
+      field("Owner", select("sedit.owner", d.owner, S.OWNERS)) +
+      '<div class="section"><h3 class="section-title">Who can connect?</h3><p class="caption">Freshworks\' central roles. Each customer\'s own roles map to these.</p><div class="check-grid is-3">' +
+      S.ROLES.map(function (r) { return checkbox('data-act="sedit-role" data-value="' + r.id + '"', d.roles.indexOf(r.id) !== -1, r.name, r.sub); }).join("") + "</div>" +
+      (!d.roles.length ? '<p class="field-help is-error">Pick at least one role.</p>' : "") + "</div></div>";
+    return railShell({ body: body, footer: btn("Cancel", { href: "#/servers?server=" + s.id }) + btn("Save changes", { kind: "primary", act: "save-server", data: ' data-id="' + s.id + '"', disabled: !!nameErr || !d.roles.length }) });
+  }
+  function serverRejectRail(s) {
+    if (!ui.sreject || ui.sreject.id !== s.id) ui.sreject = { id: s.id, reason: "" };
+    var body = railHead("Ask for changes", s.name + " · sent by " + (s.maker || ""), "");
+    body += '<div class="form">' + field("What should change?", textarea("sreject.reason", ui.sreject.reason, { rows: 4, placeholder: "Requesters shouldn't be able to create tickets through this server." }), "The maker sees this on the server and can send it again after editing.") + "</div>";
+    return railShell({ body: body, footer: btn("Cancel", { href: "#/servers?server=" + s.id }) + btn("Send back", { kind: "primary", act: "send-back-server", data: ' data-id="' + s.id + '"', disabled: ui.sreject.reason.trim().length < 3 }) });
+  }
+
+  /* =====================================================================
+     Create new MCP server (U6.3 to U6.11). Full page, three steps.
+     ===================================================================== */
+  var SERVER_STEPS = [{ id: "details", label: "Details" }, { id: "tools", label: "Tools" }, { id: "access", label: "Access" }];
+  function serverWizard() {
+    if (!wiz.server) wiz.server = { resume: null, name: "", description: "", owner: "ITSM Platform", audience: "public", toolIds: [], showAll: false, readOnly: false, removed: [], roles: ["admin", "agent", "requester"], roleMode: "recommended", matrix: {}, narrow: false, products: null, plans: null, reviewer: "", note: "", touched: false };
+    return wiz.server;
+  }
+  function startServerWizard(params) {
+    wiz.server = null;
+    var sw = serverWizard();
+    var src = params.resume ? serverById(params.resume) : null;
+    if (src) {
+      Object.assign(sw, { resume: src.id, name: src.name, description: src.description || "", owner: src.owner, audience: src.audience, toolIds: src.toolIds.slice(), roles: src.roles.slice(), products: src.products ? src.products.slice() : null, plans: src.plans ? src.plans.slice() : null, narrow: !!src.products });
     }
-    var actions = linkBtn(review.targetType === "tool" ? "#/tools/" + record.id : "#/servers/" + record.id, "Open record");
-    if (can && !ui.rejectOpen) {
-      actions += '<button type="button" class="btn btn-danger" data-action="open-reject">Reject with reason</button><button type="button" class="btn btn-primary" data-action="approve-review" data-id="' + review.id + '">Approve</button>';
-    } else if (can && ui.rejectOpen) {
-      var reasonOk = (ui.rejectReason || "").trim().length >= 3;
-      actions += '<button type="button" class="btn btn-ghost" data-action="cancel-reject">Cancel</button>' + (reasonOk ? '<button type="button" class="btn btn-danger" data-action="confirm-reject" data-id="' + review.id + '">Confirm reject</button>' : disabledPrimary("Confirm reject").replace("btn-primary", "btn-danger"));
-    }
-    return page(crumbs, body, footerBar(why ? esc(why) : "Review", actions));
-  }
-
-  function routeView(route) {
-    var p = route.parts;
-    if (!p.length || (p[0] === "tools" && !p[1])) return viewTools();
-    if (p[0] === "tools" && p[1] === "new") return viewToolWizard(p[2] || "source");
-    if (p[0] === "tools" && p[2] === "edit") return viewToolEdit(p[1]);
-    if (p[0] === "tools" && p[2] === "request-approval") return viewRequest(p[1], "tool");
-    if (p[0] === "tools" && p[2] === "wider-access") return viewWider(p[1], route.params);
-    if (p[0] === "tools" && p[1]) return viewTool(p[1], route.params.tab || "overview", route.params);
-    if (p[0] === "servers" && !p[1]) return viewServers();
-    if (p[0] === "servers" && p[1] === "new") return viewServerWizard(p[2] || "details");
-    if (p[0] === "servers" && p[2] === "edit") return viewServerWizard(p[3] || "details", p[1]);
-    if (p[0] === "servers" && p[2] === "request-approval") return viewRequest(p[1], "server");
-    if (p[0] === "servers" && p[1]) return viewServer(p[1], route.params.tab || "overview", route.params);
-    if (p[0] === "reviews" && !p[1]) return viewReviews();
-    if (p[0] === "reviews" && p[1]) return viewReview(p[1]);
-    return viewTools();
-  }
-
-  function captureFocus() {
-    var el = document.activeElement;
-    if (!el || !el.id || el === document.body) return null;
-    return { id: el.id, start: el.selectionStart, end: el.selectionEnd };
-  }
-
-  function restoreFocus(snap) {
-    if (!snap) return;
-    var next = document.getElementById(snap.id);
-    if (!next) return;
-    next.focus();
-    if (snap.start != null && next.setSelectionRange) {
-      try { next.setSelectionRange(snap.start, snap.end); } catch (e) { /* number inputs */ }
+    if (params.tool && toolById(params.tool)) {
+      var t = toolById(params.tool);
+      sw.toolIds = [t.id];
+      if (t.access === "internal") sw.audience = "internal";
     }
   }
+  function serverNameError(sw) {
+    var n = sw.name.trim();
+    if (!n) return sw.touched ? "Add a server name." : "";
+    var dup = state.servers.filter(function (s) { return s.id !== sw.resume && s.status !== "draft" && (s.name.trim().toLowerCase() === n.toLowerCase() || s.id === slug(n)); })[0];
+    return dup ? "A server with this name already exists. Try something more specific, like “ITSM ticket resolver”." : "";
+  }
+  function eligible(t, audience) { return audience === "public" ? t.access !== "internal" : t.access !== "external"; }
+  function recommended(t, roles) {
+    var base = t.safety === "read" ? ["admin", "agent", "requester"] : t.safety === "write" ? ["admin", "agent"] : ["admin"];
+    if (t.roleCeiling && t.roleCeiling[t.safety]) base = base.filter(function (r) { return t.roleCeiling[t.safety].indexOf(r) !== -1; });
+    return base.filter(function (r) { return roles.indexOf(r) !== -1; });
+  }
+  function rolesPhrase(ids) {
+    var names = roleNames(ids).map(function (n) { return n.toLowerCase() + "s"; });
+    if (!names.length) return "Nobody";
+    if (names.length === 3) return "Everyone: " + listPhrase(names);
+    if (names.length === 1) return names[0].charAt(0).toUpperCase() + names[0].slice(1) + " only";
+    var p = listPhrase(names);
+    return p.charAt(0).toUpperCase() + p.slice(1);
+  }
+  function roleSummary(roles) {
+    var probe = function (safety) { return recommended({ safety: safety }, roles); };
+    return '<div class="summary-box">' + [["Read tools", "read"], ["Write tools", "write"], ["Delete tools", "delete"]].map(function (r) {
+      return '<span class="strong">' + r[0] + "</span><span>" + esc(rolesPhrase(probe(r[1]))) + "</span>";
+    }).join("") + "</div>";
+  }
+  function availableWhere(ids) {
+    var tools = ids.map(toolById).filter(function (t) { return t && t.access !== "internal"; });
+    if (!tools.length) return { products: [], plans: [] };
+    var inter = function (key) { return tools.reduce(function (acc, t) { return acc.filter(function (x) { return (t[key] || []).indexOf(x) !== -1; }); }, tools[0][key].slice()); };
+    return { products: inter("products"), plans: inter("plans") };
+  }
+  function cellOn(src, t) {
+    return src.roleMode === "custom" && src.matrix[t.id] ? src.matrix[t.id] : recommended(t, src.roles);
+  }
+  function roleSection(src, scope, ids) {
+    var html = '<div class="section"><h3 class="section-title">Who can connect?</h3><p class="caption">Freshworks\' central roles. Each customer\'s own roles map to these.</p><div class="check-grid is-3">' +
+      S.ROLES.map(function (r) { return checkbox('data-act="role-pick" data-scope="' + scope + '" data-value="' + r.id + '"', src.roles.indexOf(r.id) !== -1, r.name, r.sub); }).join("") + "</div>" +
+      (!src.roles.length ? '<p class="field-help is-error">Pick at least one role.</p>' : "") + "</div>";
+    var custom = src.roleMode === "custom";
+    html += '<div class="section"><div class="row-between"><div class="inline-flex"><h3 class="section-title">Which roles can call each tool?</h3>' + tag(custom ? "Customized" : "Recommended", custom ? "orange" : "green") + "</div>" +
+      btn(custom ? "Reset to recommended" : "Customize", { kind: "link", act: custom ? "role-reset" : "role-custom", data: ' data-scope="' + scope + '"' }) + "</div>";
+    if (!custom) html += roleSummary(src.roles);
+    else {
+      html += '<div class="table-card"><table class="matrix"><thead><tr><th>Tool</th><th>Hint</th>' + S.ROLES.map(function (r) { return '<th class="c">' + r.name + "</th>"; }).join("") + "</tr></thead><tbody>" +
+        ids.map(toolById).filter(Boolean).map(function (t) {
+          var on = cellOn(src, t);
+          var ceiling = recommended(Object.assign({}, t, { safety: "read" }), src.roles);
+          if (t.roleCeiling && t.roleCeiling[t.safety]) ceiling = ceiling.filter(function (r) { return t.roleCeiling[t.safety].indexOf(r) !== -1; });
+          return "<tr><td>" + esc(t.name) + "</td><td>" + hintTag(t.safety) + "</td>" + S.ROLES.map(function (r) {
+            var allowed = src.roles.indexOf(r.id) !== -1 && (!t.roleCeiling || ceiling.indexOf(r.id) !== -1);
+            return '<td class="c">' + (allowed ? '<input type="checkbox" data-act="matrix-cell" data-scope="' + scope + '" data-tool="' + t.id + '" data-role="' + r.id + '" aria-label="' + esc(r.name + " can call " + t.name) + '"' + (on.indexOf(r.id) !== -1 ? " checked" : "") + ">" : '<span class="lock" title="Not allowed for this role">' + ico("Lock") + "</span>") + "</td>";
+          }).join("") + "</tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+    return html + "</div>";
+  }
+  function whereSection(src, scope, ids) {
+    var w = availableWhere(ids);
+    var html = '<div class="section"><div class="row-between"><div class="section" style="gap:0"><h3 class="section-title">Where customers can use it</h3><p class="caption">Worked out from the tools you picked: wherever all of them are available.</p></div>' +
+      (w.products.length && !src.narrow ? btn("Narrow it down", { kind: "link", act: "narrow", data: ' data-scope="' + scope + '"' }) : "") + "</div>";
+    if (!w.products.length || !w.plans.length) return html + inline("warning", "The tools you picked don't share a product and plan, so customers couldn't use this server anywhere. Go back to Tools and change your picks.") + "</div>";
+    if (!src.narrow) return html + '<div class="tags">' + w.products.map(function (p) { return tag(productName(p), "blue"); }).join("") + w.plans.map(function (p) { return tag(planName(p), "blue"); }).join("") + "</div></div>";
+    var products = (src.products || w.products).filter(function (p) { return w.products.indexOf(p) !== -1; });
+    var plans = (src.plans || w.plans).filter(function (p) { return w.plans.indexOf(p) !== -1; });
+    html += '<div class="check-grid">' + w.products.map(function (p) { return checkbox('data-act="where-product" data-scope="' + scope + '" data-value="' + p + '"', products.indexOf(p) !== -1, productName(p)); }).join("") + "</div>" +
+      '<div class="check-grid">' + w.plans.map(function (p) { return checkbox('data-act="where-plan" data-scope="' + scope + '" data-value="' + p + '"', plans.indexOf(p) !== -1, planName(p)); }).join("") + "</div>" +
+      (!products.length || !plans.length ? '<p class="field-help is-error">Pick at least one product and one plan.</p>' : "");
+    return html + "</div>";
+  }
+  function serverIssues(sw) {
+    return sw.toolIds.map(toolById).filter(Boolean).map(function (t) {
+      if (t.status === "deprecated") return t.name + " was deprecated by its owner, so this server can't be sent yet. Go back to Tools to remove or replace it.";
+      if (t.status === "draft") return t.name + " is still a draft, so this server can't be sent yet. Run validation on it, or go back to Tools to remove it.";
+      return "";
+    }).filter(Boolean);
+  }
 
+  function viewServerWizard(step, params) {
+    var sw = serverWizard();
+    var nameErr = serverNameError(sw);
+    var detailsOk = sw.name.trim() && !nameErr;
+    if (step !== "details" && !detailsOk) step = "details";
+    if (step === "access" && !sw.toolIds.length) step = "tools";
+    var sub = step === "tools" && !sw.readOnly ? "Pick the tools this server exposes. Click any tool to review its settings and role access." : "Bundle registry tools into one endpoint for a use case, audience and set of roles.";
+    var head = '<div class="page-head"><h1 class="page-title">Create new MCP server</h1><p class="page-sub">' + sub + "</p></div>";
+    var v = step === "tools" ? serverTools(sw, params) : step === "access" ? serverAccess(sw) : serverDetails(sw, nameErr);
+    return { crumbs: [{ label: "MCP Self-serve Studio", href: "#/tools" }, { label: "Virtual MCP servers", href: "#/servers" }, { label: "Create new MCP server" }], body: head + '<div class="wizard">' + stepper(SERVER_STEPS, step, function (id) { return "#/servers/new/" + id; }) + v.body + "</div>", footer: v.footer, rail: v.rail || "" };
+  }
+  function serverDetails(sw, nameErr) {
+    var html = '<div class="form" style="max-width:724px">' +
+      field("Server name", input("srv.name", sw.name, { placeholder: "Ticket resolver", error: nameErr }), "Shown to people. Keep it short and specific.", nameErr) +
+      field("Endpoint", input("srv.endpoint", "mcp.freshworks.com/v/" + (slug(sw.name) || "your-server"), { locked: true }), "Generated from the name. AI clients connect here.") +
+      field("Description", textarea("srv.description", sw.description, { rows: 3, placeholder: "What this server helps AI agents do." })) +
+      field("Owner", select("srv.owner", sw.owner, S.OWNERS)) + "</div>" +
+      '<div class="section"><h2 class="section-title">Who will connect to this server?</h2><p class="caption">This decides which tools you can add in the next step.</p></div>' +
+      '<div class="choices is-2" role="radiogroup" aria-label="Who will connect to this server?">' +
+      choice(sw.audience === "internal", "srv-audience", "internal", "aud-internal", "Internal", "Freshworks AI agents, like Freddy and digital workers. Uses internal tools.") +
+      choice(sw.audience === "public", "srv-audience", "public", "aud-external", "Public", "Customers' own AI clients, like Claude or Cursor. Uses external tools only.") + "</div>";
+    var ok = sw.name.trim() && !nameErr;
+    return { body: html, footer: { note: "Step 1 of 3", actions: btn("Cancel", { href: "#/servers" }) + btn("Continue", { kind: "primary", act: "srv-continue", disabled: !ok && sw.touched }) } };
+  }
+  function serverTools(sw, params) {
+    var pool = orderedTools().filter(function (t) { return sw.showAll || (eligible(t, sw.audience) && t.status !== "deprecated"); });
+    var html = "";
+    if (sw.readOnly && sw.removed.length) html += inline("info", "Read-only mode is on. Tools that change data can't be added, so " + esc(listPhrase(sw.removed.map(function (id) { var t = toolById(id); return t ? t.name : id; }))) + (sw.removed.length === 1 ? " was" : " were") + " removed.");
+    html += '<div class="row-between"><div class="section" style="gap:0"><h2 class="section-title">Pick tools</h2><p class="caption">Showing tools you can use in ' + (sw.audience === "public" ? "a public" : "an internal") + " server. Each one you select is added to this server.</p></div></div>";
+    html += '<div class="table-card"><div class="table-toolbar"><label class="search is-sm">' + ico("Search") + '<input id="f-tq" data-model="tq" placeholder="Filter tools" aria-label="Filter tools" value="' + esc(ui.tq) + '"></label><div class="table-actions">' +
+      checkbox('data-act="srv-showall"', sw.showAll, "Show tools not available to this audience") +
+      '<label class="toggle"><input type="checkbox" data-act="srv-readonly"' + (sw.readOnly ? " checked" : "") + '><span class="toggle-track"></span><span>Read-only mode</span></label></div></div>';
+    var q = ui.tq.trim().toLowerCase();
+    var rows = pool.filter(function (t) { return !q || (t.name + " " + t.id + " " + t.module).toLowerCase().indexOf(q) !== -1; });
+    html += '<table class="dt"><colgroup><col style="width:52px"><col style="width:38%"><col style="width:14%"><col style="width:18%"><col></colgroup><thead><tr><th class="col-check"><span class="sr-only">Select</span></th>' + ["Tool", "Hint", "Module", "Access"].map(sortHead).join("") + "</tr></thead><tbody>" +
+      (rows.length ? rows.map(function (t) {
+        var notFor = !eligible(t, sw.audience) || t.status === "deprecated";
+        var changes = sw.readOnly && t.safety !== "read";
+        var off = notFor || changes;
+        var accessCell = changes ? tag("Changes data", "orange") : !eligible(t, sw.audience) ? tag("Not for " + (sw.audience === "public" ? "public" : "internal") + " servers", "grey") : t.status === "deprecated" ? statusTag("deprecated") : esc(ACCESS[t.access]);
+        return '<tr data-href="' + (off ? "" : "#/servers/new/tools?tool=" + t.id) + '" class="' + (off ? "is-off is-static" : "") + (params.tool === t.id ? " is-selected" : "") + '"><td class="col-check"><input type="checkbox" data-act="srv-tool" data-id="' + t.id + '" aria-label="Add ' + esc(t.name) + '"' + (sw.toolIds.indexOf(t.id) !== -1 ? " checked" : "") + (off ? " disabled" : "") + '></td><td><span class="cell-title">' + esc(t.name) + '</span><div class="cell-sub">' + esc(t.id) + "</div></td><td>" + hintTag(t.safety) + "</td><td>" + esc(t.module) + "</td><td>" + accessCell + "</td></tr>";
+      }).join("") : '<tr class="is-static"><td colspan="5" class="muted">No tools match this filter.</td></tr>') + "</tbody></table></div>";
+    var n = sw.toolIds.length, mix = safetyMix(sw.toolIds);
+    var rail = "";
+    if (params.tool && toolById(params.tool)) rail = serverToolRail(sw, toolById(params.tool), params);
+    return { body: html, rail: rail, footer: { note: n ? plural(n, "tool", "tools") + " selected · " + mix : "No tools selected", actions: btn("Back", { href: "#/servers/new/details" }) + btn(n ? "Continue with " + plural(n, "tool", "tools") : "Continue", { kind: "primary", href: "#/servers/new/access", disabled: !n }) } };
+  }
+  function serverToolRail(sw, t, params) {
+    if (!ui.roleDraft || ui.roleDraft.tool !== t.id) ui.roleDraft = { tool: t.id, roles: sw.roles.slice(), roleMode: sw.roleMode, matrix: clone(sw.matrix), narrow: sw.narrow, products: sw.products ? sw.products.slice() : null, plans: sw.plans ? sw.plans.slice() : null };
+    var d = ui.roleDraft;
+    var inServer = sw.toolIds.indexOf(t.id) !== -1;
+    var ids = inServer ? sw.toolIds : sw.toolIds.concat([t.id]);
+    var tab = params.rtab || "details";
+    var base = "#/servers/new/tools?tool=" + t.id;
+    var body = railHead(t.name, t.id + " · " + HINT[t.safety][0] + " · " + (inServer ? "in this server" : "not in this server yet"), toolTags(t));
+    body += tabs([{ id: "details", label: "Details", href: base }, { id: "roles", label: "Role access", href: base + "&rtab=roles" }], tab);
+    if (tab === "roles") {
+      body += roleSection(d, "rail", ids);
+      if (sw.audience === "public") body += whereSection(d, "rail", ids);
+    } else {
+      body += toolFacts(t) + '<div class="rail-section"><h3 class="section-title">Description AI clients see</h3>' + ((t.description || "").trim() ? '<div class="text-box">' + esc(t.description) + "</div>" : '<div class="text-box muted">Not set yet.</div>') + "</div>" +
+        '<div class="rail-section"><h3 class="section-title">Inputs</h3>' + inputsTable(t.inputs, null) + "</div>";
+    }
+    return railShell({ body: body, footer: btn("Cancel", { href: "#/servers/new/tools" }) + btn("Apply to server", { kind: "primary", act: "apply-roles", data: ' data-id="' + t.id + '"', disabled: !d.roles.length }) });
+  }
+  function serverAccess(sw) {
+    var issues = serverIssues(sw);
+    var html = issues.map(function (m) { return inline("error", esc(m), btn("Go to Tools", { kind: "link", href: "#/servers/new/tools" })); }).join("");
+    html += roleSection(sw, "wiz", sw.toolIds);
+    var w = availableWhere(sw.toolIds);
+    var whereOk = true;
+    if (sw.audience === "public") {
+      html += whereSection(sw, "wiz", sw.toolIds);
+      whereOk = w.products.length && w.plans.length;
+      if (sw.narrow) {
+        var pr = (sw.products || w.products).filter(function (p) { return w.products.indexOf(p) !== -1; });
+        var pl = (sw.plans || w.plans).filter(function (p) { return w.plans.indexOf(p) !== -1; });
+        whereOk = whereOk && pr.length && pl.length;
+      }
+      var options = S.REVIEWERS.filter(function (r) { return r.name !== me(); });
+      if (!sw.reviewer || !options.some(function (r) { return r.name === sw.reviewer; })) sw.reviewer = options[0].name;
+      html += '<div class="section"><h3 class="section-title">Approval</h3><p class="caption">Public servers need a second person\'s approval before customers can use them.</p></div><div class="form" style="max-width:724px">' +
+        field("Reviewer", select("srv.reviewer", sw.reviewer, options.map(function (r) { return { value: r.name, label: r.name + " · " + r.team }; }))) +
+        field("Note for the reviewer (optional)", textarea("srv.note", sw.note, { rows: 2, placeholder: "Ticket resolution tools. Requesters can only read." })) + "</div>";
+    }
+    var ok = !issues.length && sw.roles.length && whereOk;
+    var note = issues.length ? plural(issues.length, "issue", "issues") + " to fix" : "Step 3 of 3 · " + (sw.audience === "public" ? "Public server" : "Internal server");
+    return { body: html, footer: { note: note, actions: btn("Back", { href: "#/servers/new/tools" }) + btn(sw.audience === "public" ? "Send for approval" : "Publish server", { kind: "primary", act: "srv-send", disabled: !ok }) } };
+  }
+  function sendServer() {
+    var sw = serverWizard();
+    var draftTwin = state.servers.filter(function (x) { return x.status === "draft" && (x.id === slug(sw.name) || x.name.trim().toLowerCase() === sw.name.trim().toLowerCase()); })[0];
+    var id = sw.resume || (draftTwin ? draftTwin.id : slug(sw.name));
+    var w = availableWhere(sw.toolIds);
+    var pub = sw.audience === "public";
+    var s = {
+      id: id, name: sw.name.trim(), audience: sw.audience, owner: sw.owner, description: sw.description, toolIds: sw.toolIds.slice(), roles: sw.roles.slice(), roleMode: sw.roleMode, matrix: clone(sw.matrix),
+      products: pub ? (sw.narrow && sw.products ? sw.products.filter(function (p) { return w.products.indexOf(p) !== -1; }) : w.products) : [],
+      plans: pub ? (sw.narrow && sw.plans ? sw.plans.filter(function (p) { return w.plans.indexOf(p) !== -1; }) : w.plans) : [],
+      status: pub ? "waiting" : "published", usage: pub ? "Not live" : "Just went live", updated: "Just now", maker: me(), reviewer: pub ? sw.reviewer : null, note: sw.note
+    };
+    var idx = state.servers.map(function (x) { return x.id; }).indexOf(id);
+    if (idx === -1) state.servers.push(s); else state.servers[idx] = s;
+    wiz.server = null;
+    if (pub) toast({ kind: "info", title: "Sent for approval", text: s.reviewer + " will review " + s.name + ". Changes are locked until they respond.", link: { label: "View request", href: "#/servers?server=" + s.id } });
+    else toast({ title: "Server is live", text: "Freshworks AI agents can connect at " + endpointOf(s) + ".", link: { label: "View server", href: "#/servers?server=" + s.id } });
+    go("#/servers");
+  }
+
+  /* =====================================================================
+     Router, render, events
+     ===================================================================== */
+  var editUsed = false;
+  function routeView(r) {
+    var p = r.parts, params = r.params;
+    if (params.fresh || params.status) {
+      if (params.fresh && p[0] === "tools") wiz.tool = null;
+      if (params.fresh && p[0] === "servers") startServerWizard(params);
+      if (params.status) { ui.status = STATUS[params.status] ? params.status : "all"; ui.page = 1; }
+      var clean = Object.assign({}, params); delete clean.fresh; delete clean.status; delete clean.resume; delete clean.tool;
+      var qs = new URLSearchParams(clean).toString();
+      history.replaceState(null, "", "#/" + p.join("/") + (qs ? "?" + qs : ""));
+      return routeView(route());
+    }
+    if (p[0] === "tools" && p[1] === "new") return viewToolWizard(p[2] || "source", params);
+    if (p[0] === "servers" && p[1] === "new") return viewServerWizard(p[2] || "details", params);
+    if (p[0] === "servers") return viewServers(params);
+    return viewTools(params);
+  }
+  var lastHash = null;
   function render() {
-    var route = parseRoute();
-    handleFresh(route);
-    route = parseRoute();
-    var key = route.parts.join("/");
-    var preserve = key === ui.lastKey;
-    if (!preserve) {
-      ui.listq = "";
-      ui.rejectOpen = false;
-      ui.pane = "details";
-    }
-    ui.lastKey = key;
-    var content = document.querySelector(".content");
-    var scroll = preserve && content ? content.scrollTop : 0;
-    var focus = preserve ? captureFocus() : null;
-    var view;
-    try {
-      view = routeView(route);
-    } catch (err) {
-      document.getElementById("app").innerHTML = '<pre style="padding:32px;white-space:pre-wrap">' + esc(err && err.stack ? err.stack : String(err)) + "</pre>";
-      return;
-    }
+    var r = route();
+    var hash = location.hash;
+    var active = document.activeElement;
+    var focusId = active && active.id ? active.id : null;
+    var selStart = null, selEnd = null;
+    try { if (focusId) { selStart = active.selectionStart; selEnd = active.selectionEnd; } } catch (e) { /* not a text field */ }
+    var panel = document.querySelector(".panel-body"), railBody = document.querySelector(".rail-body");
+    var keep = hash === lastHash;
+    var samePage = lastHash && hash.split("?")[0] === lastHash.split("?")[0];
+    var scroll = { panel: panel ? panel.scrollTop : 0, rail: railBody ? railBody.scrollTop : 0 };
+    editUsed = false;
+    var view = routeView(r);
+    if (!editUsed) { ui.draft = null; ui.inputDraft = null; }
+    if (!r.params.tool || (r.parts[0] === "servers" && r.parts[1] === "new" && !r.params.tool)) { if (!(r.parts[1] === "new" && r.params.tool)) ui.roleDraft = null; }
+    if (!(r.params.mode === "edit" && r.params.server)) ui.serverDraft = null;
     document.getElementById("app").innerHTML = shell(view);
-    restoreFocus(focus);
-    var next = document.querySelector(".content");
-    if (next) next.scrollTop = scroll;
+    document.body.classList.toggle("has-rail", !!view.rail);
+    Array.prototype.forEach.call(document.querySelectorAll("[data-indeterminate]"), function (el) { el.indeterminate = true; });
+    var np = document.querySelector(".panel-body"), nr = document.querySelector(".rail-body");
+    if (np && (keep || samePage)) np.scrollTop = scroll.panel;
+    if (nr && keep) nr.scrollTop = scroll.rail;
+    if (focusId) {
+      var el = document.getElementById(focusId);
+      if (el) { el.focus(); try { if (selStart != null) el.setSelectionRange(selStart, selEnd); } catch (e) { /* ignore */ } }
+    } else if (view.rail && !keep) {
+      var title = document.getElementById("rail-title");
+      if (title) { title.setAttribute("tabindex", "-1"); title.focus({ preventScroll: true }); }
+    }
+    lastHash = hash;
     persist();
   }
-
-  function requestRender() {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(function () {
-      scheduled = false;
-      render();
-    });
-  }
-
-  function toast(message) {
-    ui.toast = message;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () {
-      ui.toast = null;
-      requestRender();
-    }, 2800);
-    requestRender();
+  function closeRailHref() {
+    var r = route();
+    var drop = { tool: null, mode: null, tab: null, etab: null, input: null, edit: null, server: null, rtab: null };
+    if (r.parts[0] === "tools" && r.parts[1] === "new") drop.tool = undefined;
+    return hrefWith(drop);
   }
 
   function setModel(path, value) {
-    var p = path.split(".");
-    if (p[0] === "flt") {
-      ui.filters[p[1]][p[2]] = value;
-      ui.filters[p[1]].page = 1;
-      return;
-    }
-    if (p[0] === "listq") { ui.listq = value; return; }
-    if (p[0] === "op") {
-      var op = findOp(p[1]);
-      if (!op) return;
-      op[p[2]] = value;
-      if (p[2] === "module") applyModule(op);
-      return;
-    }
-    if (p[0] === "in") {
-      var owner = findOp(p[1]);
-      if (!owner || !owner.inputs[Number(p[2])]) return;
-      owner.inputs[Number(p[2])][p[3]] = value;
-      return;
-    }
-    if (p[0] === "tin") {
-      if (!wizard.edit || !wizard.edit.inputs[Number(p[1])]) return;
-      wizard.edit.inputs[Number(p[1])][p[2]] = value;
-      return;
-    }
-    if (p[0] === "tool") {
-      if (!wizard.edit) return;
-      wizard.edit[p[1]] = value;
-      if (p[1] === "module") applyModule(wizard.edit);
-      return;
-    }
-    if (p[0] === "sw") {
-      if (!wizard.server) return;
-      wizard.server[p[1]] = value;
-      return;
-    }
-    if (p[0] === "rev") {
-      if (!ui.review) return;
-      ui.review[p[1]] = value;
-      return;
-    }
-    if (p[0] === "wide") {
-      if (!ui.wider) return;
-      ui.wider[p[1]] = value;
-      return;
-    }
-    if (p[0] === "reject") ui.rejectReason = value;
+    var bits = path.split("."), root = bits[0], key = bits[1];
+    var tw = wiz.tool, sw = wiz.server;
+    if (root === "q") { ui.q = value; ui.page = 1; }
+    else if (root === "sq") ui.sq = value;
+    else if (root === "tq") ui.tq = value;
+    else if (root === "opfilter" && tw) tw.filter = value;
+    else if (root === "ep" && tw) { tw.ep[key] = value; tw.epError = ""; }
+    else if (root === "draft" && ui.draft) ui.draft.data[key] = value;
+    else if (root === "input" && ui.inputDraft) { ui.inputDraft.data[key] = value; ui.inputDraft.data.touched = true; if (key === "in" && value === "path") ui.inputDraft.data.required = true; }
+    else if (root === "request" && ui.request) ui.request[key] = value;
+    else if (root === "reject" && ui.reject) ui.reject[key] = value;
+    else if (root === "sreject" && ui.sreject) ui.sreject[key] = value;
+    else if (root === "sedit" && ui.serverDraft && key !== "endpoint") ui.serverDraft.data[key] = value;
+    else if (root === "srv" && sw && key !== "endpoint") { sw[key] = value; if (key === "name") sw.touched = true; }
+    else return false;
+    return true;
   }
-
-  function uniqueToolId(base) {
-    var id = isCamel(base) ? base : "importedTool";
-    var n = id;
-    var i = 2;
-    var taken = {};
-    while (toolById(n) || taken[n]) {
-      n = id + "V" + i;
-      i += 1;
-      if (i > 20) break;
-    }
-    return n;
+  function toggleIn(list, v) { var i = list.indexOf(v); if (i === -1) list.push(v); else list.splice(i, 1); return list; }
+  function roleSrc(scope) { return scope === "rail" ? ui.roleDraft : serverWizard(); }
+  function ensureMatrix(src, ids) {
+    if (src.roleMode === "custom") return;
+    src.roleMode = "custom";
+    ids.map(toolById).filter(Boolean).forEach(function (t) { src.matrix[t.id] = recommended(t, src.roles); });
   }
+  function currentIds(scope) {
+    var sw = serverWizard();
+    if (scope === "rail" && ui.roleDraft && sw.toolIds.indexOf(ui.roleDraft.tool) === -1) return sw.toolIds.concat([ui.roleDraft.tool]);
+    return sw.toolIds;
+  }
+  var currentEdit = null;
+  var _editRail = editRail;
+  editRail = function (ctx, params) { editUsed = true; currentEdit = ctx; return _editRail(ctx, params); };
 
-  function saveTools() {
-    var tw = wizard.tool;
-    var included = tw.ops.filter(function (op) { return op.include; });
-    var blocked = [];
-    included.forEach(function (op) { opProblems(op).forEach(function (issue) { blocked.push(issue); }); });
-    if (blocked.length) { toast(blocked[0]); return; }
-    var reserved = {};
-    var made = [];
-    included.forEach(function (op) {
-      var id = op.id;
-      if (toolById(id) || reserved[id]) {
-        id = uniqueToolId(op.id);
-        while (reserved[id] || toolById(id)) id = uniqueToolId(id + "X");
+  function handleAct(el, ev) {
+    var act = el.getAttribute("data-act");
+    var id = el.getAttribute("data-id");
+    var value = el.getAttribute("data-value");
+    var scope = el.getAttribute("data-scope");
+    var t = id ? toolById(id) : null;
+    var tw = wiz.tool, sw = wiz.server;
+    switch (act) {
+      case "rail-close": go(closeRailHref()); return;
+      case "toast-close": ui.toast = null; if (el.tagName === "A") return; break;
+      case "persona": state.persona = (state.persona + 1) % S.PERSONAS.length; toast({ kind: "info", title: "Signed in as " + me(), text: persona().role + ". Click the avatar to switch back." }); break;
+      case "menu": ui.menu = !ui.menu; break;
+      case "filter": ui.status = value; ui.page = 1; ui.menu = false; break;
+      case "sfilter": ui.sstatus = value; ui.menu = false; break;
+      case "clear-filters": ui.status = "all"; ui.q = ""; ui.page = 1; break;
+      case "clear-sfilters": ui.sstatus = "all"; ui.sq = ""; break;
+      case "page": ui.page = Number(el.getAttribute("data-page")); break;
+      case "validate-tool": t.status = "validated"; t.history.validated = "Just now"; t.updated = "Just now"; toast({ title: "Validation passed", text: "All 4 checks passed. Promote " + t.name + " to staging to test it." }); break;
+      case "promote-tool": t.status = "staging"; t.history.staging = "Today"; t.updated = "Just now"; toast({ title: "Promoted to staging", text: t.name + " is in staging." }); break;
+      case "promote-internal": t.status = "production"; t.history.production = "Today"; t.updated = "Just now"; t.justApproved = null; toast({ title: "In production", text: t.name + " is live for internal servers. Changes reach the gateway in about 2 minutes." }); break;
+      case "send-request": {
+        var rv = S.REVIEWERS.filter(function (r) { return r.name === ui.request.reviewer; })[0];
+        t.review = { status: "pending", reviewer: rv.name, team: rv.team, maker: me(), when: "just now", note: ui.request.note.trim() };
+        ui.request = null;
+        toast({ kind: "info", title: "Sent for approval", text: rv.name + " will review " + t.name + ". You'll be notified when they respond." });
+        go("#/tools?tool=" + t.id); return;
       }
-      reserved[id] = true;
-      state.tools.unshift({
-        id: id,
-        name: op.name.trim(),
-        method: op.method,
-        path: op.path,
-        module: op.module,
-        access: op.access,
-        owner: op.owner,
-        status: "draft",
-        safety: op.safety,
-        updated: "Today",
-        version: "v1.0",
-        description: op.description.trim(),
-        products: op.products.slice(),
-        plans: S.clone(op.plans),
-        matrix: S.clone(op.matrix),
-        history: { draft: "Today" },
-        approvedBy: "",
-        approvedOn: "",
-        rejection: null,
-        inputs: S.clone(op.inputs)
-      });
-      made.push(op.name);
-    });
-    wizard.tool = null;
-    ui.filters.tools.page = 1;
-    location.hash = "#/tools";
-    toast("Saved " + made.length + " draft tool" + (made.length === 1 ? "" : "s"));
-  }
-
-  function saveEdit() {
-    var edit = wizard.edit;
-    var issues = opProblems(edit);
-    if (issues.length) { toast(issues[0]); return; }
-    var tool = toolById(edit.id);
-    ["name", "description", "module", "owner", "safety", "access", "products", "plans", "matrix", "inputs"].forEach(function (key) {
-      tool[key] = S.clone(edit[key]);
-    });
-    tool.updated = "Today";
-    var demoted = tool.status === "validated" || tool.status === "staging";
-    if (demoted) {
-      tool.status = "draft";
-      tool.rejection = null;
-      withdraw("tool", tool.id);
-    }
-    wizard.edit = null;
-    location.hash = "#/tools/" + tool.id;
-    toast(demoted ? "Saved. Validate this tool again before it can move on." : "Tool saved");
-  }
-
-  function saveServer() {
-    var sw = wizard.server;
-    syncServerPlans(sw);
-    var issues = serverProblems(sw);
-    if (issues.length) { toast(issues[0]); return; }
-    var grants = {};
-    sw.toolIds.forEach(function (id) {
-      var tool = toolById(id);
-      grants[id] = clampGrant(sw.grants[id] || tool.matrix, tool.matrix);
-    });
-    if (sw.mode === "edit") {
-      var server = serverById(sw.serverId);
-      server.name = sw.name.trim();
-      server.description = sw.description.trim();
-      server.owner = sw.owner;
-      server.audience = sw.audience;
-      server.toolIds = sw.toolIds.slice();
-      server.grants = grants;
-      server.plans = S.clone(sw.plans);
-      server.updated = "Today";
-      var demoted = server.status === "validated" || server.status === "staging";
-      if (demoted) {
-        server.status = "draft";
-        server.rejection = null;
-        withdraw("server", server.id);
+      case "approve-tool": t.status = "production"; t.history.production = "Today"; t.justApproved = me(); t.review = null; t.updated = "Just now"; toast({ title: "Approved", text: t.name + " is in Production." }); break;
+      case "withdraw-tool": t.review = null; toast({ kind: "info", title: "Request withdrawn", text: t.name + " stays in staging." }); break;
+      case "send-back": t.review.status = "changes"; t.review.reason = ui.reject.reason.trim(); ui.reject = null; toast({ kind: "info", title: "Sent back", text: t.review.maker + " will see your feedback on " + t.name + "." }); go("#/tools?tool=" + t.id); return;
+      case "draft-safety": ui.draft.data.safety = value; break;
+      case "draft-access": ui.draft.data.access = value; break;
+      case "save-draft": {
+        var ctx = currentEdit;
+        if (!ctx) return;
+        var d = clone(ui.draft.data);
+        ctx.save(d); ui.draft = null; go(ctx.cancel); return;
       }
-      wizard.server = null;
-      location.hash = "#/servers/" + server.id;
-      toast(demoted ? "Saved. Validate this server again before it can move on." : "Server saved");
-      return;
-    }
-    var base = slugify(sw.name) || "server";
-    var id = base;
-    var n = 2;
-    while (serverById(id)) { id = base + "-" + n; n += 1; }
-    state.servers.unshift({
-      id: id,
-      name: sw.name.trim(),
-      endpoint: endpointFor(sw),
-      description: sw.description.trim(),
-      owner: sw.owner,
-      audience: sw.audience,
-      status: "draft",
-      updated: "Today",
-      history: { draft: "Today" },
-      approvedBy: "",
-      approvedOn: "",
-      rejection: null,
-      toolIds: sw.toolIds.slice(),
-      grants: grants,
-      plans: S.clone(sw.plans)
-    });
-    wizard.server = null;
-    location.hash = "#/servers/" + id;
-    toast("Server saved as a draft");
-  }
-
-  function withdraw(type, id) {
-    state.reviews.forEach(function (review) {
-      if (review.targetType === type && review.targetId === id && review.status === "pending") {
-        review.status = "withdrawn";
-        review.reason = "Withdrawn because the record was edited.";
+      case "save-input": {
+        var ctx2 = currentEdit, idx = Number(el.getAttribute("data-index"));
+        var inp = clone(ui.inputDraft.data);
+        if (!(inp.name || "").trim()) { ui.inputDraft.data.touched = true; break; }
+        delete inp.touched;
+        if (idx >= ui.draft.data.inputs.length) ui.draft.data.inputs.push(inp); else ui.draft.data.inputs[idx] = inp;
+        ui.inputDraft = null; go(ctx2.base + "&etab=inputs"); return;
       }
-    });
-  }
-
-  function validate(type, id) {
-    var record = type === "tool" ? toolById(id) : serverById(id);
-    var issues = type === "tool" ? opProblems(record) : serverProblems(record);
-    if (issues.length) { toast(issues[0]); return; }
-    record.status = "validated";
-    record.history = record.history || {};
-    record.history.validated = "Today";
-    record.updated = "Today";
-    record.rejection = null;
-    toast("Marked as validated");
-    requestRender();
-  }
-
-  function promote(type, id) {
-    var record = type === "tool" ? toolById(id) : serverById(id);
-    if (!record || record.status !== "validated") { toast("Validate it before staging"); return; }
-    record.status = "staging";
-    record.history = record.history || {};
-    record.history.staging = "Today";
-    record.updated = "Today";
-    toast("Promoted to staging");
-    requestRender();
-  }
-
-  function sendReview(type, id) {
-    var record = type === "tool" ? toolById(id) : serverById(id);
-    if (!record || record.status !== "staging") { toast("Promote to staging first"); return; }
-    if (pendingFor(type, id)) { toast("A review is already open"); return; }
-    state.reviews.unshift({
-      id: uid("rev"),
-      targetType: type,
-      targetId: id,
-      maker: persona().name,
-      reviewer: ui.review.reviewer,
-      note: (ui.review.note || "").trim(),
-      status: "pending",
-      reason: "",
-      created: "Today"
-    });
-    record.rejection = null;
-    ui.review = null;
-    location.hash = (type === "tool" ? "#/tools/" : "#/servers/") + id;
-    toast("Approval requested from " + state.reviews[0].reviewer);
-  }
-
-  function approveReview(id) {
-    var review = reviewById(id);
-    var record = targetOf(review);
-    if (!review || !record || persona().name !== review.reviewer || persona().name === review.maker) {
-      toast("A different person has to approve this");
-      return;
-    }
-    review.status = "approved";
-    record.status = "production";
-    record.history = record.history || {};
-    record.history.production = "Today";
-    record.approvedBy = persona().name;
-    record.approvedOn = "Today";
-    record.updated = "Today";
-    record.rejection = null;
-    location.hash = (review.targetType === "tool" ? "#/tools/" : "#/servers/") + review.targetId + "?just=1";
-    toast(record.name + " is live in production");
-  }
-
-  function confirmReject(id) {
-    var review = reviewById(id);
-    var reason = (ui.rejectReason || "").trim();
-    if (reason.length < 3) { toast("Add a short reason"); return; }
-    if (!review || persona().name !== review.reviewer || persona().name === review.maker) {
-      toast("A different person has to reject this");
-      return;
-    }
-    var record = targetOf(review);
-    review.status = "rejected";
-    review.reason = reason;
-    record.rejection = { by: persona().name, reason: reason, when: "Today" };
-    record.updated = "Today";
-    ui.rejectOpen = false;
-    ui.rejectReason = "";
-    location.hash = (review.targetType === "tool" ? "#/tools/" : "#/servers/") + review.targetId;
-    toast("Sent back to " + review.maker);
-  }
-
-  function sendWider(toolId) {
-    var tool = toolById(toolId);
-    var draft = ui.wider;
-    if (!tool || !draft) return;
-    var req = {
-      id: uid("wide"),
-      toolId: toolId,
-      kind: draft.kind,
-      maker: persona().name,
-      note: (draft.note || "").trim(),
-      status: "pending",
-      created: "Today"
-    };
-    if (draft.kind === "audience") {
-      if (tool.access === "both") { toast("Already available on public servers"); return; }
-    } else {
-      var bits = (draft.cell || "").split("|");
-      if (!bits[0] || !bits[1] || (tool.matrix[bits[0]] && tool.matrix[bits[0]][bits[1]])) {
-        toast("Choose a permission the tool does not already allow");
-        return;
+      case "remove-input": ui.draft.data.inputs.splice(Number(el.getAttribute("data-index")), 1); ui.inputDraft = null; go(currentEdit.base + "&etab=inputs"); return;
+      case "source": tw.source = value; break;
+      case "mode": tw.mode = value; break;
+      case "sample-spec": sampleSpec(tw); break;
+      case "add-endpoint": addEndpoint(tw); break;
+      case "remove-endpoint": tw.endpoints.splice(Number(el.getAttribute("data-index")), 1); break;
+      case "pick-op": tw.selected = el.getAttribute("data-key"); go(hrefWith({ edit: null, etab: null, input: null })); return;
+      case "wiz-access": tw.access = value; break;
+      case "create-tools": createTools(); return;
+      case "copy-url": {
+        var url = el.getAttribute("data-url");
+        if (navigator.clipboard) navigator.clipboard.writeText(url).catch(function () {});
+        toast({ title: "URL copied", text: url }); break;
       }
-      req.perm = bits[0];
-      req.role = bits[1];
-    }
-    state.wider.unshift(req);
-    var back = ui.widerReturn || ("#/tools/" + toolId + "?tab=access");
-    ui.wider = null;
-    location.hash = back;
-    toast("Wider access requested");
-  }
-
-  function decideWider(id, approve) {
-    var req = state.wider.filter(function (item) { return item.id === id; })[0];
-    if (!req || req.status !== "pending") return;
-    if (req.maker === persona().name) { toast("Someone else has to approve this"); return; }
-    var tool = toolById(req.toolId);
-    if (approve) {
-      if (req.kind === "audience") tool.access = "both";
-      else tool.matrix[req.perm][req.role] = true;
-      req.status = "approved";
-      tool.updated = "Today";
-      toast("Ceiling updated");
-    } else {
-      req.status = "declined";
-      toast("Request declined");
-    }
-    requestRender();
-  }
-
-  function copyText(value) {
-    var done = function () { toast("Endpoint copied"); };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(value).then(done).catch(function () {
-        fallbackCopy(value);
-        done();
-      });
-    } else {
-      fallbackCopy(value);
-      done();
-    }
-  }
-
-  function fallbackCopy(value) {
-    var area = document.createElement("textarea");
-    area.value = value;
-    document.body.appendChild(area);
-    area.select();
-    try { document.execCommand("copy"); } catch (e) { /* ignore */ }
-    area.remove();
-  }
-
-  function onField(event) {
-    var target = event.target;
-    if (!target || !target.dataset || !target.dataset.model) return;
-    if (event.type === "input" && (target.type === "checkbox" || target.tagName === "SELECT")) return;
-    if (event.type === "change" && (target.type === "text" || target.type === "search" || target.tagName === "TEXTAREA")) return;
-    var value = target.type === "checkbox" ? target.checked : target.value;
-    setModel(target.dataset.model, value);
-    requestRender();
-  }
-
-  function onAction(el) {
-    var action = el.dataset.action;
-    if (action === "plan" || action === "matrix" || action === "persona") return;
-    if (action === "select") {
-      var id = el.dataset.id;
-      if (el.dataset.select === "op") wizard.tool.selectedId = id;
-      if (el.dataset.select === "op-access") wizard.tool.accessSelectedId = id;
-      if (el.dataset.select === "sw-tool") wizard.server.selectedId = id;
-      if (el.dataset.select === "sw-access") wizard.server.accessSelectedId = id;
-      requestRender();
-      return;
-    }
-    if (action === "choose-source") {
-      var tw = ensureToolWizard();
-      tw.source = "api";
-      tw.file = null;
-      tw.ops = prepareOps(S.apiOps());
-      tw.selectedId = tw.ops[0].localId;
-      tw.accessSelectedId = null;
-      requestRender();
-      return;
-    }
-    if (action === "attach-zip") {
-      var zip = ensureToolWizard();
-      zip.source = "zip";
-      zip.file = { name: "freshservice-api-spec-draft.zip", size: "2.4 MB" };
-      zip.ops = prepareOps(S.zipOps());
-      zip.selectedId = zip.ops[0].localId;
-      zip.accessSelectedId = null;
-      requestRender();
-      return;
-    }
-    if (action === "remove-zip") {
-      wizard.tool.source = null;
-      wizard.tool.file = null;
-      wizard.tool.ops = [];
-      wizard.tool.selectedId = null;
-      requestRender();
-      return;
-    }
-    if (action === "include-op") {
-      var op = findOp(el.dataset.id);
-      if (op) op.include = !op.include;
-      requestRender();
-      return;
-    }
-    if (action === "include-server-tool") {
-      var sw = wizard.server;
-      var tool = toolById(el.dataset.id);
-      if (!toolAllowed(tool, sw.audience)) return;
-      if (sw.toolIds.indexOf(tool.id) === -1) {
-        sw.toolIds.push(tool.id);
-        if (!sw.grants[tool.id]) sw.grants[tool.id] = S.clone(tool.matrix);
-      } else sw.toolIds = sw.toolIds.filter(function (item) { return item !== tool.id; });
-      requestRender();
-      return;
-    }
-    if (action === "access-set") {
-      var scope = el.dataset.scope;
-      var record = scope === "edit" ? wizard.edit : findOp(el.dataset.id);
-      if (record) record.access = el.dataset.value;
-      requestRender();
-      return;
-    }
-    if (action === "audience") {
-      wizard.server.audience = el.dataset.value;
-      wizard.server.toolIds = wizard.server.toolIds.filter(function (toolId) {
-        return toolAllowed(toolById(toolId), wizard.server.audience);
-      });
-      requestRender();
-      return;
-    }
-    if (action === "pane") { ui.pane = el.dataset.pane; requestRender(); return; }
-    if (action === "add-input") {
-      var bucket = el.dataset.scope === "edit" ? wizard.edit : findOp(el.dataset.id);
-      bucket.inputs.push({ name: "", type: "string", in: "query", required: false, description: "" });
-      requestRender();
-      return;
-    }
-    if (action === "remove-input") {
-      var holder = el.dataset.scope === "edit" ? wizard.edit : findOp(el.dataset.id);
-      holder.inputs.splice(Number(el.dataset.index), 1);
-      requestRender();
-      return;
-    }
-    if (action === "save-tools") return saveTools();
-    if (action === "save-edit") return saveEdit();
-    if (action === "save-server") return saveServer();
-    if (action === "validate") return validate(el.dataset.type, el.dataset.id);
-    if (action === "promote") return promote(el.dataset.type, el.dataset.id);
-    if (action === "send-review") return sendReview(el.dataset.type, el.dataset.id);
-    if (action === "approve-review") return approveReview(el.dataset.id);
-    if (action === "open-reject") { ui.rejectOpen = true; requestRender(); return; }
-    if (action === "cancel-reject") { ui.rejectOpen = false; requestRender(); return; }
-    if (action === "confirm-reject") return confirmReject(el.dataset.id);
-    if (action === "send-wider") return sendWider(el.dataset.id);
-    if (action === "approve-wider") return decideWider(el.dataset.id, true);
-    if (action === "decline-wider") return decideWider(el.dataset.id, false);
-    if (action === "copy") return copyText(el.dataset.value);
-    if (action === "mine") { ui.filters.tools.mine = !ui.filters.tools.mine; ui.filters.tools.page = 1; requestRender(); return; }
-    if (action === "page") {
-      ui.filters[el.dataset.which].page = Number(el.dataset.page);
-      requestRender();
-      return;
-    }
-    if (action === "nav") { ui.navExpanded = !ui.navExpanded; requestRender(); return; }
-    if (action === "cycle-persona") {
-      state.persona = state.persona === "nithin" ? "arjun" : "nithin";
-      toast("Acting as " + persona().name);
-      return;
-    }
-    if (action === "clear-search") { ui.filters.tools.q = ""; requestRender(); return; }
-    if (action === "reset") {
-      state = S.seed();
-      wizard = { tool: null, server: null, edit: null };
-      ui.filters = defaultFilters();
-      ui.wider = null;
-      ui.review = null;
-      try { localStorage.removeItem(KEY); sessionStorage.removeItem(WKEY); } catch (e) { /* ignore */ }
-      if ((location.hash || "") !== "#/tools") location.hash = "#/tools";
-      else render();
-      toast("Demo data reset");
-    }
-  }
-
-  function onChange(event) {
-    var target = event.target;
-    if (!target || !target.dataset) return;
-    if (target.dataset.action === "persona") {
-      state.persona = target.value;
-      ui.filters.tools.page = 1;
-      requestRender();
-      return;
-    }
-    if (target.dataset.action === "matrix") {
-      var scope = target.dataset.scope;
-      var matrix;
-      if (scope === "op") matrix = findOp(target.dataset.id).matrix;
-      else if (scope === "edit") matrix = wizard.edit.matrix;
-      else {
-        var tool = toolById(target.dataset.id);
-        if (!tool.matrix[target.dataset.perm][target.dataset.role]) return;
-        if (!wizard.server.grants[tool.id]) wizard.server.grants[tool.id] = S.clone(tool.matrix);
-        matrix = wizard.server.grants[tool.id];
+      case "approve-server": {
+        var s = serverById(id);
+        s.status = "published"; s.approvedBy = me(); s.approvedToday = true; s.usage = "Just went live"; s.updated = "Just now"; s.changes = null;
+        toast({ title: "Server is live", text: s.name + " is published." }); break;
       }
-      matrix[target.dataset.perm][target.dataset.role] = target.checked;
-      requestRender();
-      return;
-    }
-    if (target.dataset.action === "plan") {
-      var plans;
-      if (target.dataset.scope === "op") plans = findOp(target.dataset.id).plans;
-      else if (target.dataset.scope === "edit") plans = wizard.edit.plans;
-      else {
-        wizard.server.plansTouched = true;
-        syncServerPlans(wizard.server);
-        plans = wizard.server.plans;
+      case "withdraw-server": { var s2 = serverById(id); s2.status = "draft"; s2.usage = "Not live"; toast({ kind: "info", title: "Request withdrawn", text: s2.name + " is back to draft." }); break; }
+      case "send-back-server": { var s3 = serverById(id); s3.changes = { reviewer: me(), reason: ui.sreject.reason.trim() }; s3.status = "draft"; s3.usage = "Not live"; ui.sreject = null; toast({ kind: "info", title: "Sent back", text: s3.maker + " will see your feedback on " + s3.name + "." }); go("#/servers?server=" + s3.id); return; }
+      case "save-server": {
+        var s4 = serverById(id), sd = ui.serverDraft.data;
+        s4.name = sd.name.trim(); s4.description = sd.description; s4.owner = sd.owner; s4.roles = sd.roles.slice(); s4.updated = "Just now";
+        ui.serverDraft = null; toast({ title: "Server updated", text: s4.name + " is saved." }); go("#/servers?server=" + s4.id); return;
       }
-      var product = target.dataset.product;
-      if (!plans[product]) plans[product] = [];
-      var index = plans[product].indexOf(target.dataset.plan);
-      if (target.checked && index === -1) plans[product].push(target.dataset.plan);
-      if (!target.checked && index !== -1) plans[product].splice(index, 1);
-      requestRender();
+      case "srv-audience": sw.audience = value; sw.toolIds = sw.toolIds.filter(function (x) { var tt = toolById(x); return tt && eligible(tt, value); }); break;
+      case "srv-continue": sw.touched = true; if (sw.name.trim() && !serverNameError(sw)) { go("#/servers/new/tools"); return; } break;
+      case "role-custom": ensureMatrix(roleSrc(scope), currentIds(scope)); break;
+      case "role-reset": { var rs = roleSrc(scope); rs.roleMode = "recommended"; rs.matrix = {}; break; }
+      case "narrow": roleSrc(scope).narrow = true; break;
+      case "apply-roles": {
+        var rd = ui.roleDraft;
+        sw.roles = rd.roles.slice(); sw.roleMode = rd.roleMode; sw.matrix = clone(rd.matrix); sw.narrow = rd.narrow; sw.products = rd.products; sw.plans = rd.plans;
+        var tool = toolById(rd.tool);
+        if (sw.toolIds.indexOf(rd.tool) === -1 && !(sw.readOnly && tool.safety !== "read")) sw.toolIds.push(rd.tool);
+        ui.roleDraft = null; toast({ title: "Applied to server", text: tool.name + " and its role access are saved in this server." }); go("#/servers/new/tools"); return;
+      }
+      case "srv-send": sendServer(); return;
+      default: return;
     }
+    render();
+  }
+  function handleCheck(el) {
+    var act = el.getAttribute("data-act");
+    var value = el.getAttribute("data-value");
+    var scope = el.getAttribute("data-scope");
+    var tw = wiz.tool, sw = wiz.server;
+    switch (act) {
+      case "pick-product": case "pick-plan": {
+        var key = act === "pick-product" ? "products" : "plans";
+        var target = scope === "wiz" ? tw : ui.draft.data;
+        toggleIn(target[key], value); break;
+      }
+      case "input-required": ui.inputDraft.data.required = el.checked; break;
+      case "op": { var op = tw.ops.filter(function (o) { return o.key === el.getAttribute("data-key"); })[0]; if (op) op.selected = el.checked; break; }
+      case "ops-all": {
+        var q = tw.filter.trim().toLowerCase();
+        tw.ops.forEach(function (o) { if (!o.existing && (!q || (o.method + " " + o.path + " " + o.summary).toLowerCase().indexOf(q) !== -1)) o.selected = el.checked; });
+        break;
+      }
+      case "sedit-role": toggleIn(ui.serverDraft.data.roles, value); break;
+      case "srv-tool": { toggleIn(sw.toolIds, el.getAttribute("data-id")); break; }
+      case "srv-showall": sw.showAll = el.checked; break;
+      case "srv-readonly": {
+        sw.readOnly = el.checked;
+        if (sw.readOnly) {
+          sw.removed = sw.toolIds.filter(function (x) { var tt = toolById(x); return tt && tt.safety !== "read"; });
+          sw.toolIds = sw.toolIds.filter(function (x) { return sw.removed.indexOf(x) === -1; });
+        } else sw.removed = [];
+        break;
+      }
+      case "role-pick": {
+        var src = roleSrc(scope);
+        toggleIn(src.roles, value);
+        if (src.roleMode === "custom") Object.keys(src.matrix).forEach(function (k) { src.matrix[k] = src.matrix[k].filter(function (r) { return src.roles.indexOf(r) !== -1; }); });
+        break;
+      }
+      case "matrix-cell": {
+        var src2 = roleSrc(scope);
+        ensureMatrix(src2, currentIds(scope));
+        var tid = el.getAttribute("data-tool");
+        if (!src2.matrix[tid]) src2.matrix[tid] = recommended(toolById(tid), src2.roles);
+        toggleIn(src2.matrix[tid], el.getAttribute("data-role"));
+        break;
+      }
+      case "where-product": case "where-plan": {
+        var src3 = roleSrc(scope);
+        var w = availableWhere(currentIds(scope));
+        var k2 = act === "where-product" ? "products" : "plans";
+        if (!src3[k2]) src3[k2] = w[k2].slice();
+        toggleIn(src3[k2], value); break;
+      }
+      default: return;
+    }
+    render();
+  }
+  function readSpec(file) {
+    var tw = toolWizard();
+    if (!file) return;
+    if (file.size > 40 * 1024 * 1024) { tw.parseError = file.name + " is larger than 40MB. Upload a smaller spec."; render(); return; }
+    var reader = new FileReader();
+    reader.onload = function () { parseSpecFile(tw, file, String(reader.result || "")); render(); };
+    reader.onerror = function () { tw.parseError = "We couldn't read " + file.name + ". Try again."; render(); };
+    reader.readAsText(file);
   }
 
-  document.addEventListener("click", function (event) {
-    var actionEl = event.target.closest("[data-action]");
-    if (actionEl) {
-      onAction(actionEl);
+  document.addEventListener("click", function (ev) {
+    var target = ev.target;
+    if (ui.menu && !target.closest(".menu") && !target.closest('[data-act="menu"]')) { ui.menu = false; render(); }
+    if (target.matches('input[type="checkbox"], input[type="file"]')) return;
+    var el = target.closest("[data-act]");
+    if (el && !el.disabled) {
+      if (el.tagName === "LABEL" || el.matches('input[type="checkbox"]')) return;
+      if (el.tagName !== "A") ev.preventDefault();
+      handleAct(el, ev);
       return;
     }
-    var row = event.target.closest("[data-href]");
-    if (row && !event.target.closest("a,button,input,select,textarea,label")) {
-      location.hash = row.getAttribute("data-href").replace(/^#/, "");
-    }
+    var row = target.closest("tr[data-href]");
+    if (row && row.getAttribute("data-href") && !target.closest("a, button, input, label")) go(row.getAttribute("data-href"));
   });
-  document.addEventListener("input", onField);
-  document.addEventListener("change", function (event) {
-    onChange(event);
-    onField(event);
+  document.addEventListener("change", function (ev) {
+    var el = ev.target;
+    if (el.matches('input[type="file"][data-act="spec-file"]')) { readSpec(el.files && el.files[0]); return; }
+    if (el.matches('input[type="checkbox"][data-act]')) { handleCheck(el); return; }
+    if (el.matches("select[data-model]")) { if (setModel(el.getAttribute("data-model"), el.value)) render(); }
   });
-  window.addEventListener("hashchange", render);
-
-  if (!location.hash) location.hash = "#/tools";
-  else render();
+  document.addEventListener("input", function (ev) {
+    var el = ev.target;
+    if (el.matches("input[data-model], textarea[data-model]")) { if (setModel(el.getAttribute("data-model"), el.value)) render(); }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      if (ui.menu) { ui.menu = false; render(); return; }
+      if (document.querySelector(".rail-panel")) go(closeRailHref());
+    }
+    if (ev.key === "Enter" && ev.target.matches('[data-model="ep.path"]')) { ev.preventDefault(); addEndpoint(toolWizard()); render(); }
+  });
+  ["dragover", "dragleave", "drop"].forEach(function (type) {
+    document.addEventListener(type, function (ev) {
+      var zone = ev.target.closest && ev.target.closest("[data-drop]");
+      if (!zone) return;
+      ev.preventDefault();
+      zone.classList.toggle("is-over", type === "dragover");
+      if (type === "drop") readSpec(ev.dataTransfer.files && ev.dataTransfer.files[0]);
+    });
+  });
+  window.addEventListener("hashchange", function () { ui.menu = false; render(); });
+  if (!location.hash) history.replaceState(null, "", "#/tools");
+  render();
 })();
